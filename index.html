@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#FAF1EB" />
   <meta name="description" content="小可秒记 - 完全由你说了算的快速记录应用" />
   <!-- 当前构建号：页面里的自动更新检查会拿它和服务器上的 index.html 比对 -->
-  <meta name="app-build" content="119" />
+  <meta name="app-build" content="120" />
   <title>小可秒记</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./icons/icon-192.png" type="image/png" />
@@ -54,9 +54,72 @@
       });
     })();
   </script>
-  <link rel="stylesheet" href="./css/style.css?v=119" />
+  <style>
+    #boot-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: #FAF1EB;
+      color: #49302C;
+      text-align: center;
+    }
+    html.app-ready #boot-screen,
+    html.boot-error #boot-screen {
+      display: none;
+    }
+    .boot-card {
+      display: grid;
+      justify-items: center;
+      gap: 10px;
+      padding: 26px 30px;
+      border: 1px solid #EAD7D0;
+      border-radius: 24px;
+      background: #FFFCFA;
+      box-shadow: 0 16px 40px rgba(80, 49, 40, 0.1);
+    }
+    .boot-spinner {
+      width: 32px;
+      height: 32px;
+      border: 3px solid #F2B1C0;
+      border-top-color: #A63D5E;
+      border-radius: 50%;
+      animation: bootSpin 0.8s linear infinite;
+    }
+    .boot-card strong {
+      font-size: 17px;
+    }
+    .boot-card span {
+      font-size: 13px;
+      color: #806A64;
+    }
+    .boot-card button {
+      min-height: 40px;
+      padding: 0 18px;
+      border: 1px solid #EAD7D0;
+      border-radius: 999px;
+      background: #F9E3E5;
+      color: #A63D5E;
+      font: inherit;
+      font-weight: 600;
+    }
+    @keyframes bootSpin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+  <link rel="stylesheet" href="./css/style.css?v=120" />
 </head>
 <body>
+  <div id="boot-screen" role="status" aria-live="polite">
+    <div class="boot-card">
+      <div class="boot-spinner" aria-hidden="true"></div>
+      <strong>正在打开小可秒记</strong>
+      <span>第一次加载会稍慢，请稍候</span>
+      <button type="button" onclick="location.reload()">重新加载</button>
+    </div>
+  </div>
   <!-- 初始化失败时在这里把原因写出来。不能只弹个 alert 就留一片空白，
        那样看着就像"数据都没了" -->
   <div id="fatal-tip" class="fatal-tip hidden"></div>
@@ -615,7 +678,7 @@
   <!-- 逻辑分两层：core.js 是纯逻辑（可单测），app-v2.js 是界面与数据库。
        顺序不能换，app-v2.js 启动时会去读 window.MiaojiaCore。
        （原 js/app.js 保留未删，回滚只需把下面改回 ./js/app.js） -->
-  <script src="./js/core.js?v=119"></script>
-  <script src="./js/app-v2.js?v=119"></script>
+  <script src="./js/core.js?v=120"></script>
+  <script src="./js/app-v2.js?v=120"></script>
 </body>
 </html>

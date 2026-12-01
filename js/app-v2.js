@@ -702,7 +702,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v119';
+const BUILD_VERSION = 'v120';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -5179,8 +5179,10 @@ $('#note-modal-cancel').addEventListener('click', closeNoteModal);
     syncTypeButtons();
     syncDetailFilterLabel();
     syncFilterSheet();
+    document.documentElement.classList.add('app-ready');
   } catch (err) {
     console.error('初始化失败', err);
+    document.documentElement.classList.add('boot-error');
     showFatal('初始化失败 —— 请把这段发给我：\n' + errDetail(err)
       + '\n（数据不一定丢，同目录下的 diag.html 能看到原始数据还在不在）');
     alert('本地存储初始化失败，请用 Live Server 或部署到 https 后再试');
