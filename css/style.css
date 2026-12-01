@@ -1,0 +1,3167 @@
+/* 小可秒记 - 移动端优先样式 */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root {
+  /* ===== 颜色：樱花粉 + 奶白 =====
+     粉色只做底色、图标底、选中填充、装饰条；按钮底和强调文字一律用同色系的深玫瑰。
+     原因：浅粉配白字对比度只有 1.8:1，手机上发虚，所以那个组合一律不用。
+     下面每个值都验过对比度，正文、按钮文字在白底/粉底上都 ≥ 4.5:1。 */
+  --bg: #FAF1EB;            /* 奶油纸张底：比纯白更像手帐，也不会偏黄 */
+  --card: #FFFCFA;          /* 暖白卡片 */
+  --text: #49302C;          /* 深咖文字，对应插画线稿 */
+  --text-2: #806A64;        /* 次要文字，暖灰棕 */
+  --line: #EAD7D0;          /* 可可色淡描边 */
+  --brand: #A63D5E;         /* 深玫瑰：主按钮底、强调文字 */
+  --brand-press: #8D304D;   /* 按下态 */
+  --brand-soft: #F2B1C0;    /* 腮红粉：装饰、进度条 */
+  --brand-tint: #F9E3E5;    /* 选中底、图标底、标签底 */
+  --on-brand: #FFFFFF;      /* 压在深玫瑰上的文字 */
+  --on-dark: #FFFFFF;       /* 压在深色提示条上的文字 */
+  --danger: #C4453F;        /* 删除，白底 4.9:1 */
+  --success: #1B7F5F;       /* 成功 / 收入，白底 4.9:1 */
+  --mint-fg: #2D7A64;       /* 项圈薄荷绿，收入与顺手记共用 */
+  --mint-tint: #DDEFE7;     /* 薄荷绿底（和记账的粉底区分开） */
+  --neutral-fg: #756A66;    /* 真正的中性棕灰，不和品牌粉混成一片。`--text-2` 是暖灰（色相 334°，和品牌同族），
+                               拿它当"第三种颜色"会让人看成又一抹粉，所以单独留一个 */
+  /* 图表色：分类分布专用。色相必须拉开，否则饼图会糊成一片同色 */
+  --chart-1: #A63D5E;       /* 深玫瑰 */
+  --chart-2: #5B9C84;       /* 薄荷绿 */
+  --chart-3: #D3A347;       /* 星星黄 */
+  --chart-4: #6E8CB9;       /* 雾蓝 */
+  --chart-5: #9870A8;       /* 葡萄紫 */
+  --chart-6: #C77D83;       /* 豆沙 */
+  --chart-7: #8A807B;       /* 其他 / 中性 */
+
+  /* 结构色 */
+  --sink: #F2E3DE;              /* 分段控件轨道、图标悬停底 */
+  --sink-soft: #FCF5F1;         /* 图标选择网格的底、列表行按下态 */
+  --disabled: #DCCBC5;          /* 主按钮禁用 */
+  --toast-bg: #4A302C;          /* 撤销提示条 */
+  --overlay: rgba(73, 48, 44, 0.42); /* 弹窗遮罩 */
+
+  /* 圆角 */
+  --r-xs: 9px;
+  --r-sm: 12px;
+  --r-md: 16px;
+  --r-lg: 20px;
+  --r-xl: 24px;
+  --r-pill: 999px;
+
+  /* 间距 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+
+  /* 字号：**只有这 7 档**，按"角色"命名而不是按数值。
+     以前同时用着 11/12/13/14/15/16/20/22/24/30/34 十一种，同一个角色在不同页面还不一样
+     （列表正文 16、我的页 15、分组标题 15…），看起来就像没设计过。现在收成一套：
+       11 极小标注（角标、底部导航文字）
+       12 次要文字（字段标题、分组标题、时间、说明）
+       14 标签、副标题、次要按钮
+       16 正文 / 列表主标题 / 输入框（iOS 要求输入框 ≥16px，不要再往小改）
+       20 页面标题、区块标题、空状态图标
+       24 金额
+       28 统计页的大数字 */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-14: 14px;
+  --fs-16: 16px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+
+  /* 阴影 */
+  --shadow-card: 0 8px 22px rgba(92, 59, 49, 0.055);
+  --shadow-seg: 0 3px 9px rgba(92, 59, 49, 0.08);
+  --shadow-raise: 0 12px 32px rgba(92, 59, 49, 0.1);
+  --shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.2);
+  --shadow-swipe: 0 3px 12px rgba(0, 0, 0, 0.12);
+
+  /* 吸顶让位：分组标题要吸在筛选栏下面。
+     值必须和 .filter-bar 的实际高度一致（34px 控件 + 上下 14px 内边距），改一边记得改另一边 */
+  --sticky-filter-h: 55px;
+  --detail-search-h: 57px;
+}
+
+/* 通用隐藏：角标、弹层、弹窗都用它 */
+.hidden {
+  display: none !important;
+}
+
+/* 初始化失败时顶在最上面的红条：宁可难看，也不能让页面"看着像空的" */
+.fatal-tip {
+  position: sticky;
+  top: 0;
+  z-index: 200;
+  padding: 10px 16px;
+  background: var(--danger);
+  color: #fff;
+  font-size: var(--fs-14);
+  line-height: 1.6;
+  word-break: break-all;
+}
+/* 只是提示，不是报错：比如"这个浏览器里还没数据" */
+.fatal-tip.info {
+  padding: 8px 16px;
+  background: #F8E4E6;
+  border-bottom: 1px solid rgba(220, 172, 179, 0.55);
+  color: #6E4A4C;
+  font-size: var(--fs-12);
+  line-height: 1.55;
+}
+
+/* 只给 html 定高，body 用 min-height：
+   否则 body 被钉死在视口高度上，padding-bottom 会被算进这个高度里，
+   页面最后一条内容就会被底部导航压住、滚不上来 */
+html {
+  height: 100%;
+  touch-action: pan-x pan-y;
+}
+body {
+  min-height: 100%;
+  touch-action: pan-x pan-y;
+}
+
+body {
+  font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  background-color: var(--bg);
+  background-image: linear-gradient(180deg, #FBF2EF 0, var(--bg) 320px);
+  background-repeat: no-repeat;
+  background-size: 100% 320px;
+  background-attachment: scroll;
+  color: var(--text);
+  font-size: var(--fs-16);
+  line-height: 1.5;
+  padding-bottom: calc(80px + env(safe-area-inset-bottom)); /* 给悬浮底部导航留空间 */
+  -webkit-font-smoothing: antialiased;
+}
+
+
+/* ===== 页面切换 ===== */
+.page {
+  display: none;
+  /* 页头去掉了，安全区（状态栏 / 灵动岛）由页面自己让开 */
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 16px;
+}
+.page.active {
+  display: block;
+}
+#page-record,
+#page-detail,
+#page-stats {
+  touch-action: pan-y;
+}
+
+/* ===== 记录页 =====
+   只有一条路：点下面的分类标签 → 上面的卡片展开 → 填内容 → 保存。
+   没有输入框，也就没有"两条入口"带来的那套规则和迷惑。 */
+.record-box {
+  margin-top: 8px;
+  /* 竖向滚动交给浏览器；横向手势由子 tab 切换逻辑接管 */
+  touch-action: pan-y;
+  /* v64：这里原来留了 120vh 来防"开卡片时页面回弹"。
+     输入卡改成独立弹层后，开/收卡片不再改变文档高度，这个占位只会让
+     "分类没几个"的记录页也能上滑，反而把标签滑出屏幕 —— 已删除。 */
+}
+
+/* 记录页状态：并入页题，只作为一行轻量提示，不再单独形成卡片模块 */
+.record-header {
+  align-items: center;
+  min-height: 76px;
+  padding-top: 6px;
+  padding-bottom: 2px;
+}
+.record-companion {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  min-width: 0;
+  max-width: 74%;
+  margin-left: auto;
+  padding: 2px 4px 2px 0;
+}
+.companion-cat {
+  display: block;
+  width: 58px;
+  height: 68px;
+  padding: 5px 2px 3px;
+  flex-shrink: 0;
+  object-fit: contain;
+  filter: drop-shadow(0 3px 6px rgba(126, 78, 68, 0.1));
+  transform-origin: 50% 85%;
+}
+.companion-cat.is-cheering {
+  animation: companionCheer 0.5s ease-in-out;
+}
+@keyframes companionCheer {
+  0%, 100% { transform: rotate(0) translateY(0); }
+  30% { transform: rotate(-5deg) translateY(-3px); }
+  65% { transform: rotate(4deg) translateY(-1px); }
+}
+.companion-copy {
+  min-width: 0;
+  text-align: right;
+}
+.companion-copy b {
+  display: block;
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.companion-copy span {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--fs-11);
+  color: var(--text-2);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 卡片容器：没展开时是空的，别让它占一个 gap 的位置。
+   （展开时它被挪进"被点的那一组"里，紧跟在标签下面） */
+#decision-card:empty {
+  display: none;
+}
+
+
+/* ===== 确认卡（记账 / 顺手记） ===== */
+/* 卡片第一行：左边字段标题，右边标出「支出 / 收入 / 顺手记」。
+   大类写在这里而不是只靠顶部吸顶——手机上键盘弹起时 iOS 只挪可视视口、
+   不一定真的滚页面，`position: sticky` 在这种状态下不吸顶（真机验证过）。 */
+.card-head-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.card-head-row .field-label {
+  margin: 0;
+}
+.cat-kind-tag {
+  flex-shrink: 0;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  letter-spacing: 0.3px;
+}
+/* 记账卡里它排在金额行最右边（那一行原来是「金额」+ 标签两行头，去掉后省 27px） */
+.amount-row .cat-kind-tag {
+  margin-left: auto;
+}
+/* 新记录默认今天；点这一行可选择过去日期归属 */
+.record-date-row {
+  width: 100%;
+  min-height: 36px;
+  margin: 2px 0 4px;
+  padding: 6px 1px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: none;
+  border-bottom: 1px dashed rgba(226, 202, 194, 0.78);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-14);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.record-date-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--brand);
+}
+.record-date-value b {
+  font-weight: 500;
+}
+.record-date-value i {
+  color: var(--text-2);
+  font-style: normal;
+  font-size: var(--fs-16);
+}
+/* 和三个分组标题同一套颜色，一眼能对上 */
+.cat-kind-tag.expense { color: var(--brand); }
+.cat-kind-tag.income { color: var(--mint-fg); }
+.cat-kind-tag.note { color: var(--neutral-fg); }
+/* ===== 提醒：记录卡里的时间选择 + 到点横幅 ===== */
+.remind-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.remind-quick button {
+  font-size: var(--fs-12);
+  font-family: inherit;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--brand);
+  cursor: pointer;
+  min-height: 36px;
+}
+
+/* 卡片上的「提醒时间」那一行：点它打开自己的选择面板。
+   比原生 datetime-local 好在：尺寸、字体、对齐都跟其他输入框一致
+   （iOS 的原生控件会把文字居中、高度也不一样）。 */
+.remind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 13px;
+  border: 1px solid rgba(226, 202, 194, 0.82);
+  border-radius: var(--r-md);
+  background: linear-gradient(135deg, var(--card), var(--sink-soft));
+  color: var(--text-2);
+  font-size: var(--fs-16);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.remind-row.set {
+  color: var(--brand);
+  font-weight: 500;
+}
+.remind-row::after {
+  content: '▾';
+  flex-shrink: 0;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+
+/* ===== 提醒时间面板 ===== */
+.sheet-head {
+  padding: 6px 12px 2px;
+  font-size: var(--fs-16);
+  font-weight: 500;
+  color: var(--text);
+}
+/* ===== 三列滚轮（日期 / 时 / 分）=====
+   就是 GitHub 上那类移动端选择器（rolldate / iosSelect 之类）的核心做法：
+   每列一个 overflow-y 容器 + scroll-snap 吸附，中间一条高亮带标出选中的那格。
+   没有第三方依赖，纯 CSS 吸附 + 一点点 JS。 */
+.wheel {
+  position: relative;
+  display: flex;
+  height: 200px;              /* 5 格 × 40px */
+  margin: 10px 12px 4px;
+  border: 1px solid rgba(226, 202, 194, 0.68);
+  border-radius: var(--r-lg);
+  background: var(--sink-soft);
+  overflow: hidden;
+}
+.wheel-band {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 80px;
+  height: 40px;
+  border-radius: var(--r-sm);
+  background: var(--brand-tint);
+  pointer-events: none;
+}
+.wheel-col {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  overflow-y: scroll;
+  scroll-snap-type: y mandatory;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 80px 0;            /* 上下各留两格，第一格和最后一格也能滚到中间 */
+}
+.wheel-col::-webkit-scrollbar {
+  display: none;
+}
+.wheel-item {
+  height: 40px;
+  line-height: 40px;
+  text-align: center;
+  scroll-snap-align: center;
+  font-size: var(--fs-16);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wheel-item.active {
+  color: var(--brand);
+  font-weight: 500;
+}
+.sheet-foot {
+  display: flex;
+  gap: 8px;
+  padding: 12px 12px 4px;
+}
+.sheet-foot .mini-btn {
+  flex: 1;
+  min-height: 44px;
+  justify-content: center;
+  border-radius: var(--r-pill);
+}
+.remind-quick button:hover {
+  background: var(--brand-tint);
+}
+
+.remind-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+  background: var(--brand);
+  color: var(--on-brand);
+  box-shadow: 0 4px 16px rgba(176, 60, 99, 0.25);
+  animation: bannerDown 0.2s ease-out;
+}
+@keyframes bannerDown {
+  from { transform: translateY(-100%); }
+  to   { transform: translateY(0); }
+}
+.remind-body {
+  min-width: 0;
+}
+.remind-title {
+  font-size: var(--fs-11);
+  font-weight: 500;
+  opacity: 0.85;
+}
+.remind-text {
+  font-size: var(--fs-14);
+  font-weight: 500;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remind-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.remind-btn {
+  font-size: var(--fs-12);
+  font-family: inherit;
+  padding: 7px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--on-brand);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.remind-btn.primary {
+  background: var(--on-brand);
+  border-color: var(--on-brand);
+  color: var(--brand);
+  font-weight: 500;
+}
+
+/* 明细行上的提醒标记 */
+.remind-tag {
+  color: var(--brand);
+  font-weight: 500;
+}
+.remind-tag.overdue {
+  color: var(--danger);
+}
+
+
+/* ============================================================
+   ★ 硬规则：**键盘弹起 / 收起不许改变任何版面尺寸** ★
+
+   为什么这么狠：只要键盘一进一出会改高度（页头、卡片内距、标签间距……），
+   保存时就会「卡片消失」+「版面回弹」两下叠在一起，真机上就是"页面抖两次"。
+   这个坑来回犯了三次（9.7 / 9.10 / 9.12），所以现在只剩下面这两条，
+   而且**都不影响版面**：
+     - 底部导航是 position: fixed，藏起来不产生任何重排
+     - body 的 padding-bottom 在文档最底部，改它不影响上面内容的位置
+   竖向空间问题交给「点完分类把这一组滚到屏幕顶部」解决——
+   标题 + 标签 + 卡片本来就在一屏里装得下。
+   ============================================================ */
+body.kb-open .tab-bar,
+body.card-sheet-open .tab-bar {
+  display: none;
+}
+body.kb-open {
+  padding-bottom: 12px;
+}
+
+/* 记录页的卡片**固定**用紧凑尺寸（原来只在键盘弹起时才压紧 → 键盘一动版面就变）。
+   现在有没有键盘都长这样，所以键盘怎么变都不会让页面跳。 */
+.record-box .tag-rows {
+  margin-top: 12px;
+  /* 三组之间要有明显呼吸：原来是 6px，挤成一坨 */
+  gap: 18px;
+}
+.record-box .tag-row-box {
+  /* 标题在外，内容装在一张暖白纸张卡里 */
+  background:
+    radial-gradient(circle at 100% 0%, rgba(242, 177, 192, 0.12), transparent 35%),
+    var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.76);
+  border-radius: var(--r-lg);
+  padding: 13px;
+  /* **等宽网格**：每个分类胶囊一样大、左右对齐。
+     用 flex 换行的话每行个数不一样、右边空一块，看着就不整齐（用户反馈） */
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  box-shadow: var(--shadow-card);
+}
+.record-box .tag-chip {
+  /* 贴纸式分类：底色只做轻分区，选中后再抬一层 */
+  background: var(--sink-soft);
+  border: 1px solid transparent;
+  box-shadow: none;
+  padding: 8px 7px;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  border-radius: 15px;
+}
+.record-box .tag-chip > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--brand-tint);
+  font-size: var(--fs-16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6);
+}
+.record-box .tag-chip > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.record-box .tag-chip.active {
+  background: linear-gradient(145deg, var(--brand-tint), #F6D7DE);
+  border-color: rgba(242, 177, 192, 0.62);
+  color: var(--brand);
+  box-shadow: 0 5px 12px rgba(166, 61, 94, 0.1);
+}
+.record-box .tag-chip.active > span:first-child {
+  background: var(--card);
+}
+#tag-row-income .tag-chip > span:first-child {
+  background: var(--mint-tint);
+}
+#tag-row-income .tag-chip.active {
+  background: linear-gradient(145deg, var(--mint-tint), #D4EAE1);
+  border-color: rgba(91, 156, 132, 0.38);
+  color: var(--mint-fg);
+  box-shadow: 0 5px 12px rgba(45, 122, 100, 0.09);
+}
+#tag-row-note .tag-chip > span:first-child {
+  background: #EFE8E4;
+}
+#tag-row-note .tag-chip.active {
+  background: linear-gradient(145deg, #F0E9E5, #E9E0DC);
+  border-color: rgba(117, 106, 102, 0.28);
+  color: var(--neutral-fg);
+  box-shadow: 0 5px 12px rgba(73, 48, 44, 0.07);
+}
+/* 输入框上方的内容要尽量矮（iOS 只留约 110px）：
+   标题的内边距从 5px 收到 1/3，卡片的上外边距和内距也各收一点。 */
+.record-box .tag-group-title {
+  padding-top: 0;
+  /* 标题和它下面的标签之间留一点空隙 */
+  padding-bottom: 6px;
+  margin-top: 0;
+}
+#decision-card .card {
+  margin-top: 2px;
+  padding: 8px 12px 12px;
+}
+#decision-card .field-label {
+  margin: 6px 0 3px;
+}
+#decision-card .field-label.note-content-label {
+  /* 标题是可选的独立字段，正文要明确成为下一段，不能和标题框粘在一起 */
+  margin-top: 9px;
+}
+#decision-card .card-head-row .field-label {
+  margin: 0;
+}
+#decision-card .text-input {
+  padding: 8px 10px;
+}
+/* 聚焦输入框时，让**浏览器自己**在它上面留出余量。
+   为什么需要：iOS 在弹键盘时会把聚焦的输入框滚进视野，对齐方式是"贴到屏幕上沿"——
+   于是输入框上面那两行（大分类标题 + 分类标签）就被顶出屏幕了。
+   从下面的分组往上面的分组选（比如先点「提醒」再点「餐饮」）时最明显。
+   这里不去用 JS 抢滚动条（那正是前八轮抖动的根源），只用 CSS 给浏览器一个提示：
+   把「标题 27px + 标签 40px + 卡片上沿 40px」这些留出来。 */
+#decision-card .amount-input,
+#decision-card .text-input {
+  scroll-margin-top: 120px;
+}
+/* ===== 记录页：快捷分类标签 ===== */
+.tag-rows {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+}
+/* 版式是「标题在上、标签在下」，不是左右两列。
+   之前做成左右两列的时候，左边是纯文字、右边是白底胶囊，两个视觉系统并排，
+   看着像两家人——但它们的关系本来就是"标题 + 内容"，上下排才顺。
+   这跟「分类管理」里的分组标题是同一套写法。 */
+.tag-group {
+  /* 刻意用 block 而不是 flex：**sticky 的元素不能是 flex item**，
+     在 iOS Safari 上「flex 父容器里的 sticky 子元素」经常不吸顶（真机上就踩到了）。
+     间距改成靠 margin 撑，视觉上一样。 */
+  display: block;
+  min-width: 0;
+}
+.tag-group-title {
+  /* 块级（不是 inline-flex）：sticky 对 inline 元素无效；而且父级已经不是 flex 了，
+     必须显式声明块级，否则整个标题会变成行内盒，吸顶直接失效 */
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-14);
+  font-weight: 500;
+  letter-spacing: 0.3px;
+  color: var(--text-2);
+  /* 选中某个分类后，键盘会把页面往上顶，这一组的大标题（支出 / 收入 / 顺手记）
+     就吸在顶部，让人始终知道"现在记的是哪一大类"。
+     只在自己的 .tag-group 范围内吸——主动上滑还是能滑到下一组去。
+     padding + 负 margin 是给背景垫一层实底色（否则标签会从字缝里透出来）。 */
+  position: sticky;
+  top: 0;                                  /* 兜底：万一下面的 env() 不被支持，top 不会变成 auto */
+  top: env(safe-area-inset-top, 0px);
+  z-index: 3;
+  background: var(--bg);
+  padding: 5px 0;
+  margin: -5px 0 0;                        /* 上面抵消 padding，下面留出的就是和标签的间距 */
+}
+/* 彩色竖条 + 同色文字：没有圆角、没有描边，不会和下面的胶囊标签撞形状 */
+.tag-group-title::before {
+  content: '';
+  flex-shrink: 0;
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: currentColor;
+}
+/* 三个色相拉开：深玫瑰 / 薄荷绿 / 中性灰 */
+.tag-group-title.expense { color: var(--brand); }
+.tag-group-title.income { color: var(--mint-fg); }
+.tag-group-title.note { color: var(--neutral-fg); }
+.tag-row-box {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0 4px;
+}
+.tag-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 13px;
+  font-size: var(--fs-14);
+  font-family: inherit;
+  color: var(--text);
+  background: var(--card);
+  border: none;
+  box-shadow: 0 1px 3px rgba(42, 32, 37, 0.06);
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  /* 标签是换行排列的，竖向滑动要能正常滚页面；长按拖拽由 JS 接管 */
+  touch-action: pan-y;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease, box-shadow 0.12s ease;
+}
+.tag-chip.active {
+  background: var(--brand-tint);
+  box-shadow: none;
+  color: var(--brand);
+}
+/* 长按拎起来之后：手指下面跟一份浮动的影子，原位留一个半透明的坑 */
+.tag-float {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  will-change: transform;
+}
+.tag-float .tag-chip {
+  width: 100%;
+  justify-content: center;
+}
+.tag-chip.lifted {
+  border-color: var(--brand);
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-weight: 500;
+  box-shadow: 0 8px 22px rgba(176, 60, 99, 0.28);
+  animation: tagLift 0.14s ease-out both;
+}
+@keyframes tagLift {
+  from { transform: scale(1); }
+  to   { transform: scale(1.12); }
+}
+.tag-chip.dragging {
+  opacity: 0.28;
+  border-style: dashed;
+}
+
+.card {
+  margin-top: 12px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(242, 177, 192, 0.1), transparent 34%),
+    var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.72);
+  border-radius: var(--r-xl);
+  padding: 16px;
+  box-shadow: var(--shadow-card);
+  animation: slideUp 0.18s ease-out;
+}
+/* 在同一组里换分类（餐饮 → 交通）时不再播入场动画：
+   卡片本来就开着，每次都"往上滑一下"会让人以为整个界面在抖。 */
+#decision-card.no-anim .card {
+  animation: none;
+}
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes popIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
+}
+/* 撤销条本身用 translateX(-50%) 居中，所以动画的终态必须带上这个偏移 */
+@keyframes toastIn {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* 轻触反馈：点了要有回应，但幅度很小，不喧宾夺主 */
+.cat-chip,
+.icon-chip,
+.icon-tab,
+.sort-btn,
+.type-btn,
+.filter-btn,
+.sheet-item,
+.setting-row,
+.mini-btn {
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+.cat-chip:active,
+.icon-chip:active,
+.mini-btn:active {
+  transform: scale(0.96);
+}
+
+
+.field-label {
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  margin: 8px 0 4px;
+}
+
+/* 金额行：金额 + 单位。
+   输入框宽度由 JS 按内容长度设置（syncAmountWidth），「元」才会紧贴数字；
+   写死宽度的话数字一短，「元」就飘到老远。 */
+.amount-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.amount-input {
+  font-size: var(--fs-24);
+  font-weight: 600;
+  line-height: 1.25;
+  width: 4ch;
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+}
+.amount-unit {
+  font-size: var(--fs-14);
+  color: var(--text-2);
+}
+
+/* 分类选择：chips */
+.cat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: 4px;
+}
+.cat-chip {
+  font-size: var(--fs-14);
+  padding: 8px 14px;
+  min-height: 40px;
+  border-radius: var(--r-pill);
+  border: none;
+  background: var(--card);
+  box-shadow: 0 1px 3px rgba(42, 32, 37, 0.06);
+  color: var(--text);
+  cursor: pointer;
+}
+.cat-chip.active {
+  background: var(--brand-tint);
+  box-shadow: none;
+  color: var(--brand);
+  font-weight: 500;
+}
+.cat-chip.income {
+  border-color: var(--mint-tint);
+}
+.cat-chip.income.active {
+  background: var(--mint-tint);
+  border-color: var(--mint-fg);
+  color: var(--mint-fg);
+}
+/* 通用输入框（备注 / 正文 / 标签） */
+.text-input {
+  width: 100%;
+  padding: 11px 13px;
+  /* **必须 ≥ 16px**：iOS Safari 在聚焦字号小于 16px 的输入框时，
+     会把整个页面强行放大（就是"点了输入框字体突然变大、页面还左右乱动"）。
+     这条不是审美问题，是硬性限制，别再改小。 */
+  font-size: var(--fs-16);
+  font-family: inherit;
+  border: 1px solid rgba(226, 202, 194, 0.86);
+  border-radius: var(--r-md);
+  outline: none;
+  background: var(--sink-soft);
+  color: var(--text);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+.text-input:focus {
+  border-color: var(--brand);
+  background: var(--card);
+  box-shadow: 0 0 0 3px rgba(242, 177, 192, 0.2);
+}
+
+.secret-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.secret-input-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+.secret-toggle {
+  flex-shrink: 0;
+  min-width: 62px;
+  border: 1px solid rgba(226, 202, 194, 0.82);
+  border-radius: var(--r-md);
+  background: var(--sink-soft);
+  color: var(--brand);
+  font-size: var(--fs-12);
+  font-family: inherit;
+  cursor: pointer;
+}
+.password-security-note {
+  margin-top: 7px;
+  font-size: var(--fs-11);
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.password-card-head {
+  align-items: center;
+}
+.password-book-link {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid rgba(166, 61, 94, 0.18);
+  border-radius: var(--r-pill);
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.password-book-link:active {
+  background: #F5D5DC;
+}
+/* 主按钮 */
+
+/* 切换入口：记账 ↔ 顺手记 */
+
+/* ===== 列表 ===== */
+.list-header {
+  font-size: var(--fs-24);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  /* 大标题：不是一行干巴巴的小字（用户反馈"太干"）。
+     保留固定最小高度：明细/统计右侧有分段控件、"我的"没有，不定高的话切 Tab 内容起点会跳。 */
+  min-height: 52px;
+  margin: 2px 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.list-header > span {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding-left: 13px;
+}
+.list-header > span::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 5px;
+  height: 20px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, var(--brand-soft), var(--brand));
+  box-shadow: 0 3px 8px rgba(166, 61, 94, 0.18);
+  transform: translateY(-50%) rotate(3deg);
+}
+
+/* 各页标题栏的品牌 IP：有数据时稳定露出，空状态交给场景猫 */
+.page-ip {
+  width: 44px;
+  height: 48px;
+  margin-left: auto;
+  flex-shrink: 0;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 8px rgba(92, 59, 49, 0.1));
+}
+#page-stats .list-header {
+  margin-bottom: 4px;
+}
+
+/* ===== 列表排序切换 ===== */
+.sort-switch {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--sink);
+  border: 1px solid rgba(226, 202, 194, 0.72);
+  border-radius: var(--r-pill);
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 2px rgba(92, 59, 49, 0.04);
+}
+.sort-switch[data-list="stats"] {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sort-switch[data-list="stats"]::-webkit-scrollbar {
+  display: none;
+}
+.stats-range-bar {
+  margin: -2px 0 12px;
+}
+.stats-range-bar .sort-switch {
+  width: 100%;
+}
+.stats-range-bar .sort-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 3px;
+}
+.sort-btn {
+  font-size: var(--fs-12);
+  font-weight: 500;
+  font-family: inherit;
+  padding: 6px 11px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  flex-shrink: 0;
+}
+.sort-btn.active {
+  background: var(--card);
+  color: var(--brand);
+  font-weight: 500;
+  box-shadow: var(--shadow-seg);
+}
+
+/* ===== 按分类分组：每组一个标题 + 一个包框 ===== */
+.cat-group-block {
+  margin-bottom: 14px;
+}
+/* 标题吸顶：滚动时一直知道自己在哪一天 / 哪一类 */
+.cat-group-head {
+  position: sticky;
+  top: var(--sticky-filter-h);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  margin: 0 -4px 6px;
+  background: var(--bg);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cat-group-caret {
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-right: 2px;
+  color: var(--text-2);
+}
+.cat-group-caret svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+.cat-group-block.collapsed .cat-group-caret {
+  color: var(--brand);
+}
+.cat-group-block.collapsed .cat-group-caret svg {
+  transform: rotate(-90deg);
+}
+.cat-group-icon {
+  font-size: var(--fs-16);
+}
+.cat-group-name {
+  font-size: var(--fs-14);
+  font-weight: 500;
+  color: var(--text);
+}
+.cat-group-meta {
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  margin-left: auto;
+}
+/* 折叠起来只留标题 */
+.cat-group-block.collapsed {
+  margin-bottom: 8px;
+}
+.cat-group-block.collapsed .group-list {
+  display: none;
+}
+/* 明细分组里的行：没有这条时每行会紧贴在一起，圆角边框连成一整块 */
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* 搜索框的吸顶底板：连上下留白一起不透明，避免列表从缝隙里透出来 */
+.detail-search-shell {
+  position: sticky;
+  top: var(--sticky-filter-h);
+  z-index: 3;
+  padding: 7px 0 8px;
+  background: var(--bg);
+}
+.detail-search-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0 12px;
+  height: 42px;
+  border: 1px solid rgba(224, 195, 185, 0.82);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+.detail-search-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.detail-search-bar input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-16);
+  font-family: inherit;
+}
+.detail-search-bar input::placeholder {
+  color: var(--text-2);
+}
+.detail-search-bar input::-webkit-search-cancel-button {
+  display: none;
+}
+.detail-search-clear {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--sink);
+  color: var(--text-2);
+  font-size: var(--fs-20);
+  line-height: 1;
+  font-family: inherit;
+  cursor: pointer;
+}
+#page-detail.detail-search-visible .cat-group-head {
+  top: calc(var(--sticky-filter-h) + var(--detail-search-h));
+  z-index: 2;
+}
+
+/* 具体分类用紧凑列表，搜索后能在一屏看到更多记录 */
+#detail-list.note-category-list {
+  gap: 6px;
+  padding-top: 1px;
+}
+#detail-list.note-category-list .list-item {
+  min-height: 52px;
+  padding: 9px 12px;
+  gap: 8px;
+  border-radius: var(--r-md);
+}
+#detail-list.note-category-list .item-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  font-size: var(--fs-16);
+}
+#detail-list.note-category-list .item-title {
+  font-size: var(--fs-14);
+}
+#detail-list.note-category-list .item-sub,
+#detail-list.note-category-list .password-value {
+  font-size: var(--fs-12);
+}
+.detail-search-empty {
+  padding: 28px 16px;
+  border: 1px dashed rgba(226, 202, 194, 0.9);
+  border-radius: var(--r-lg);
+  background: var(--sink-soft);
+  color: var(--text-2);
+  text-align: center;
+  font-size: var(--fs-14);
+  line-height: 1.7;
+}
+.detail-search-empty b {
+  color: var(--text);
+}
+.detail-search-empty button {
+  margin-top: 10px;
+  padding: 7px 14px;
+  border: 1px solid rgba(226, 202, 194, 0.86);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--brand);
+  font-size: var(--fs-12);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* ===== 明细页的吸顶筛选栏 =====
+   左边一排类型，右边一个时间按钮。吸顶高度写进 --sticky-filter-h，
+   下面的分组标题才知道该让出多少，
+   两者必须一致，改这里记得同步改 :root 里的值 */
+.filter-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 0 9px;
+  margin-bottom: 4px;
+  background: var(--bg);
+}
+.type-switch {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--sink);
+  border: 1px solid rgba(224, 195, 185, 0.82);
+  border-radius: var(--r-pill);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  box-shadow: inset 0 1px 2px rgba(92, 59, 49, 0.04);
+}
+.type-switch::-webkit-scrollbar {
+  display: none;
+}
+.type-btn {
+  position: relative;
+  flex-shrink: 0;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  font-family: inherit;
+  padding: 6px 11px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+.type-btn.active {
+  background: var(--card);
+  color: var(--brand);
+  font-weight: 500;
+  box-shadow: var(--shadow-seg);
+}
+.filter-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 44%;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  font-family: inherit;
+  padding: 8px 11px;
+  border: 1px solid rgba(224, 195, 185, 0.82);
+  border-radius: var(--r-pill);
+  background: rgba(255, 252, 250, 0.94);
+  color: var(--brand);
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 3px 9px rgba(92, 59, 49, 0.045);
+}
+.filter-btn.active {
+  background: var(--brand-tint);
+  border-color: transparent;
+}
+.filter-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+.filter-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-btn {
+  position: relative;
+}
+
+/* ===== 底部弹出的选择面板（时间范围） ===== */
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: flex-end;
+  background: var(--overlay);
+}
+.sheet-box {
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--card);
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+  padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+  animation: sheetUp 0.18s ease-out;
+}
+
+/* 备注自动子分类确认卡：压在记录输入弹层上方，取消后原输入仍然保留 */
+#auto-subcat-sheet {
+  z-index: 95;
+  padding: 0 8px calc(var(--kb-h, 0px) + 8px);
+}
+.auto-subcat-box {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
+  border: 1px solid rgba(226, 202, 194, 0.82);
+  box-shadow: 0 -12px 34px rgba(73, 48, 44, 0.16);
+}
+.auto-subcat-preview {
+  padding: 8px 12px 14px;
+}
+.auto-subcat-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 14px;
+  border: 1px solid rgba(226, 202, 194, 0.72);
+  border-radius: var(--r-md);
+  background: linear-gradient(135deg, var(--sink-soft), #FFF8F4);
+  font-size: var(--fs-16);
+}
+.auto-subcat-path span {
+  color: var(--text-2);
+}
+.auto-subcat-path i {
+  color: var(--brand-soft);
+  font-style: normal;
+  font-size: var(--fs-20);
+  line-height: 1;
+}
+.auto-subcat-path b {
+  color: var(--brand);
+  font-weight: 600;
+}
+.auto-subcat-preview p {
+  margin-top: 8px;
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--text-2);
+}
+@keyframes sheetUp {
+  from { transform: translateY(16px); opacity: 0.6; }
+  to   { transform: translateY(0); opacity: 1; }
+}
+.sheet-item {
+  display: block;
+  width: 100%;
+  padding: 14px 12px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-16);
+  font-family: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+.sheet-item.active {
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-weight: 500;
+}
+.sheet-item.today {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--r-sm) var(--r-sm);
+  color: var(--brand);
+  font-weight: 500;
+}
+
+/* ===== 明细页筛选面板：时间 + 分类，一个入口 =====
+   页面上只留「类型（一级）」和「筛选（二级）」两个控件；
+   时间范围、具体某一天、分类都在这里选，避免三个系统控件平铺在页面上。 */
+.filter-box {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+}
+.filter-sec {
+  padding: 8px 12px 2px;
+}
+.filter-sec + .filter-sec {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.filter-sec-title {
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  margin-bottom: 9px;
+}
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.filter-chip {
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--text);
+  font-size: var(--fs-14);
+  font-family: inherit;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+.filter-chip.active {
+  background: var(--brand-tint);
+  border-color: transparent;
+  color: var(--brand);
+  font-weight: 500;
+}
+
+/* ===== 选具体某一天（单日） ===== */
+.cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 12px 6px;
+}
+
+/* 日历是从筛选面板里再开一层的，必须压在它上面 */
+#date-sheet { z-index: 100; }
+.cal-title {
+  font-size: var(--fs-16);
+  font-weight: 500;
+}
+.cal-nav {
+  width: 40px;
+  height: 40px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-20);
+  font-family: inherit;
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+.cal-nav:active { background: var(--sink-soft); }
+.cal-week {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  padding: 0 12px 6px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  text-align: center;
+}
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  padding: 0 8px;
+}
+.cal-day,
+.cal-blank {
+  height: 40px;
+}
+.cal-day {
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-16);
+  font-family: inherit;
+  cursor: pointer;
+}
+.cal-day.today { color: var(--brand); font-weight: 600; }
+.cal-day.in-range { background: var(--brand-tint); color: var(--brand); border-radius: 0; }
+.cal-day.sel { background: var(--brand); color: var(--on-brand); font-weight: 600; }
+.cal-day:disabled { color: var(--disabled); cursor: default; }
+.cal-day:not(:disabled):active { background: var(--sink-soft); }
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.list-item {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.62), transparent 62%),
+    var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.78);
+  border-radius: var(--r-lg);
+  padding: 15px 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 5px 14px rgba(92, 59, 49, 0.04);
+}
+.item-icon {
+  font-size: var(--fs-20);
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: linear-gradient(145deg, var(--sink-soft), var(--sink));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+}
+.item-main {
+  flex: 1;
+  min-width: 0;
+}
+.item-title {
+  font-size: var(--fs-16);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-sub {
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* v99：只有同时存在标题和独立正文时拉开两行；
+   旧记录仍然把 text 当标题显示，不需要额外增高。 */
+.item-sub.note-body-line {
+  margin-top: 5px;
+  line-height: 1.45;
+}
+/* 顺手记 / 密码改成统一的两行骨架：
+   第一行只放标题（最多两行），第二行左侧副信息、右侧操作图标。
+   所有记录统一 92px 高，标题更完整，按钮也全部落在同一条基线。 */
+.list-item.note-entry,
+.list-item.password-row {
+  height: 92px;
+  min-height: 92px;
+  max-height: 92px;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 9px;
+  overflow: hidden;
+}
+.list-item.note-entry .item-icon,
+.list-item.password-row .item-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  font-size: 18px;
+}
+.note-row-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.list-item.note-entry .item-main,
+.list-item.password-row .item-main {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+}
+.note-row-head .item-title {
+  flex: 1;
+  min-width: 0;
+}
+.note-entry-title,
+.password-row .item-title {
+  display: -webkit-box;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.note-meta-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 1px;
+}
+.note-entry-sub {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item-sub.note-entry-sub {
+  margin-top: 0;
+  line-height: 1.4;
+}
+.note-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+}
+.note-actions .icon-btn {
+  /* 44px 热区保留，负外边距让第二行仍是一条紧凑的 28px 行动区 */
+  margin: -8px 0;
+}
+.item-amount {
+  font-size: var(--fs-16);
+  font-weight: 600;
+  color: var(--text);
+  flex-shrink: 0;
+  /* 和右侧操作区明确分开：金额是一行信息的结尾，操作是另一件事 */
+  margin-right: 14px;
+}
+.item-amount::before {
+  content: '-¥';   /* 支出带负号：只靠颜色区分对色盲用户不成立，形状也要能分 */
+  font-size: var(--fs-12);
+  color: var(--text-2);
+  margin-right: 1px;
+}
+/* 收入：绿字 + 前面带个 +，一眼和支出分开 */
+.item-amount.income {
+  color: var(--success);
+}
+.item-amount.income::before {
+  content: '+¥';
+  color: var(--success);
+}
+.item-actions {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  flex-shrink: 0;
+  /* 操作区和金额之间再有一道留白，两个按钮自己靠紧成一组 */
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+/* 记账行是「金额 + 删除」，固定操作列保证金额再长也不推动删除按钮；
+   顺手记已经采用无竖线结构，这里同步去掉分割线。 */
+.list-item[data-kind="bills"] .item-actions {
+  width: 54px;
+  padding-left: 8px;
+  border-left: none;
+}
+.list-item[data-kind="bills"] .item-amount {
+  flex-shrink: 0;
+  margin-right: 10px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.password-line {
+  min-width: 0;
+}
+.password-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-14);
+  letter-spacing: 0.04em;
+  color: var(--text);
+  user-select: text;
+  word-break: break-all;
+}
+.password-actions {
+  margin-left: 2px;
+}
+.password-icon-btn {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  margin: -8px 0;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--brand);
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+.password-icon-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.password-icon-btn:active {
+  background: var(--brand-tint);
+  transform: scale(0.94);
+}
+.password-icon-btn.copied {
+  color: var(--success);
+  background: var(--mint-tint);
+}
+.mini-btn {
+  font-size: var(--fs-12);
+  padding: 6px 11px;
+  border-radius: var(--r-pill);
+  border: 1px solid rgba(226, 202, 194, 0.8);
+  background: var(--sink-soft);
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+}
+.mini-btn.danger { color: var(--danger); }
+.mini-btn.ok     { color: var(--success); border-color: rgba(27, 127, 95, 0.35); }
+.mini-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.empty-tip {
+  text-align: center;
+  color: var(--text-2);
+  font-size: var(--fs-14);
+  padding: 40px 0;
+}
+/* ===== 空状态：图标 + 一句有用的说明 + 一个出口按钮 =====
+   比只有一行灰字强的地方：新用户不知道"待分类是干什么的""我该去干嘛"，
+   所以这里要能解释清楚，并且给一个能点的下一步。 */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 42px 20px 48px;
+  text-align: center;
+}
+
+/* 明细空状态：猫、说明和出口按钮是一张完整的空账本，不再让猫悬在页面中间 */
+#detail-empty {
+  position: relative;
+  margin-top: 8px;
+  padding: 30px 20px 34px;
+  background:
+    radial-gradient(circle at 92% 8%, rgba(242, 177, 192, 0.2), transparent 36%),
+    linear-gradient(145deg, var(--card), #FFF7F2);
+  border: 1px solid rgba(226, 202, 194, 0.76);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+#detail-empty > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* 统计空状态也收进分类区块卡片，猫和图表成为同一个场景 */
+#stat-cats-empty {
+  margin-top: 4px;
+  padding: 22px 18px 28px;
+  background:
+    radial-gradient(circle at 100% 100%, rgba(221, 239, 231, 0.24), transparent 40%),
+    var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.76);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.empty-icon {
+  font-size: var(--fs-28);
+  line-height: 1;
+  opacity: 0.85;
+}
+
+/* 空状态场景：猫 + 账本 / 猫 + 图表，不是悬浮贴纸 */
+.empty-scene {
+  position: relative;
+  width: 260px;
+  max-width: 100%;
+  height: 190px;
+  margin: 0 auto;
+}
+.empty-notebook {
+  display: none;
+}
+.empty-notebook::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 14px;
+  top: 20px;
+  height: 2px;
+  background: #F0D8D2;
+  box-shadow: 0 14px 0 #F0D8D2, 0 28px 0 #F0D8D2, 0 42px 0 #F0D8D2;
+}
+.empty-cat {
+  position: absolute;
+  right: 20px;
+  bottom: 4px;
+  width: 198px;
+  height: 182px;
+  object-fit: contain;
+  filter: drop-shadow(0 10px 16px rgba(105, 67, 57, 0.12));
+}
+
+.stat-empty-scene {
+  position: relative;
+  width: 292px;
+  max-width: 100%;
+  height: 184px;
+  margin: 0 auto;
+}
+.stat-mini-bars {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 130px;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 14px;
+  border: none;
+  border-radius: var(--r-lg);
+  background: linear-gradient(180deg, var(--sink-soft), #FFF8F4);
+  box-shadow: inset 0 0 0 1px rgba(226, 202, 194, 0.42);
+}
+.stat-mini-bars i {
+  flex: 1;
+  border-radius: 6px 6px 0 0;
+  background: var(--sink);
+}
+.stat-mini-bars i:nth-child(1) { height: 38%; }
+.stat-mini-bars i:nth-child(2) { height: 58%; }
+.stat-mini-bars i:nth-child(3) { height: 44%; }
+.stat-mini-bars i:nth-child(4) { height: 76%; }
+.stat-empty-cat {
+  position: absolute;
+  right: 2px;
+  bottom: 4px;
+  width: 214px;
+  height: 146px;
+  object-fit: contain;
+  filter: drop-shadow(0 10px 16px rgba(105, 67, 57, 0.12));
+}
+.empty-text {
+  width: 100%;
+  font-size: var(--fs-14);
+  line-height: 1.7;
+  color: var(--text-2);
+  max-width: 320px;
+  margin-inline: auto;
+  text-align: center;
+  white-space: pre-line; /* 文案里用 \n 分段，靠这个才会真的换行 */
+}
+.empty-action {
+  margin-top: 2px;
+  padding: 11px 22px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: linear-gradient(135deg, var(--brand), var(--brand-press));
+  color: var(--on-brand);
+  font-size: var(--fs-14);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: 0 8px 16px rgba(166, 61, 94, 0.18);
+}
+.empty-action:active {
+  background: var(--brand-press);
+}
+
+/* ===== 底部导航 ===== */
+.tab-bar {
+  position: fixed;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  left: 12px;
+  right: 12px;
+  height: 58px;
+  max-width: 560px;
+  margin: 0 auto;
+  background: rgba(255, 252, 249, 0.93);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  backdrop-filter: blur(18px) saturate(1.25);
+  border: 1px solid rgba(226, 202, 194, 0.72);
+  border-radius: 21px;
+  display: flex;
+  align-items: stretch;
+  padding: 0 6px;
+  z-index: 10;
+  box-shadow: 0 10px 28px rgba(92, 59, 49, 0.12);
+  overflow: hidden;
+}
+/* 键盘弹起时的两条规则统一写在上面「★ 硬规则」那一段，这里不再重复 */
+.tab-btn {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: var(--fs-11);
+  color: var(--text-2);
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 0.12s ease, transform 0.12s ease;
+}
+.tab-btn svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.12s ease;
+}
+/* 选中态的柔和药丸：图标后面垫一层浅粉，比只换文字颜色更有"当前页"感 */
+.tab-btn::before {
+  content: '';
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  width: 44px;
+  height: 26px;
+  transform: translateX(-50%) scale(0.9);
+  border-radius: var(--r-pill);
+  background: transparent;
+  transition: background 0.16s ease, transform 0.16s ease;
+}
+.tab-btn.active::before {
+  background: linear-gradient(180deg, var(--brand-tint), #F7DDE1);
+  transform: translateX(-50%) scale(1);
+  box-shadow: inset 0 0 0 1px rgba(242, 177, 192, 0.4);
+}
+.tab-btn svg,
+.tab-btn span {
+  position: relative;
+  z-index: 1;
+}
+.tab-btn span {
+  line-height: 1;
+}
+.tab-btn:active svg {
+  transform: scale(0.88);
+}
+.tab-btn.active {
+  color: var(--brand);
+  font-weight: 600;
+}
+.tab-btn.active svg {
+  stroke-width: 2.1;
+}
+
+/* ===== 列表行的小图标按钮 =====
+   原来每行挂两个「编辑」「删除」文字按钮，一行里全是字，视觉很吵。
+   换成图标按钮：功能一模一样，class 也沿用（edit-rec / del-rec 这些没变）。 */
+.icon-btn {
+  /* 44×44 是触控下限；用透明底 + 按下时给自己一点底色，不再画一圈边 */
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+.icon-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icon-btn:active {
+  background: var(--sink-soft);
+  transform: scale(0.94);
+}
+.icon-btn.danger {
+  color: var(--danger);
+}
+
+/* ===== 撤销提示条 ===== */
+.undo-toast {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  /* 底部导航是 60px + 安全区。之前这里写死 74px，
+     在 iPhone 上（安全区 34px）导航实际有 94px 高，提示条正好压在它上面。
+     所以这里也必须把安全区算进来 */
+  bottom: calc(82px + env(safe-area-inset-bottom));
+  animation: toastIn 0.16s ease-out;
+  background: var(--toast-bg);
+  color: var(--on-dark);
+  border-radius: var(--r-pill);
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: var(--fs-14);
+  box-shadow: var(--shadow-pop);
+  z-index: 20;
+  white-space: nowrap;
+}
+.undo-toast.hidden {
+  display: none;
+}
+#undo-btn {
+  border: none;
+  background: none;
+  color: var(--brand-soft);
+  font-size: var(--fs-14);
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+/* 简单毛玻璃感：确认卡轻微提升层级 */
+#decision-card .card {
+  box-shadow: var(--shadow-raise);
+}
+
+/* ===== 弹窗 ===== */
+.modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(73, 48, 44, 0.38);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+.modal.hidden {
+  display: none !important;
+}
+.modal-box {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(242, 177, 192, 0.12), transparent 38%),
+    var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.76);
+  border-radius: var(--r-xl);
+  padding: 22px;
+  width: 92%;
+  max-width: 380px;
+  max-height: 86vh;
+  overflow-y: auto;
+  animation: popIn 0.16s ease-out;
+  box-shadow: var(--shadow-raise);
+}
+.modal-title {
+  font-size: var(--fs-16);
+  font-weight: 500;
+  margin-bottom: 12px;
+}
+.cat-parent-hint {
+  margin: -2px 0 10px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+/* ===== 分类管理：记账 / 顺手记 两组 ===== */
+.cat-group {
+  margin-bottom: 18px;
+}
+.group-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 0 8px;
+}
+.group-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.group-title {
+  font-size: var(--fs-14);
+  font-weight: 500;
+  color: var(--text);
+}
+.group-title::before {
+  content: '';
+  display: inline-block;
+  width: 3px;
+  height: 13px;
+  background: var(--brand-soft);
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+/* 标题后面跟的"7 个"，弱化处理，别抢标题 */
+.group-count {
+  font-style: normal;
+  font-size: var(--fs-11);
+  font-weight: 400;
+  color: var(--text-2);
+  margin-left: 6px;
+}
+.cat-group-toggle {
+  width: 30px;
+  height: 30px;
+  margin-left: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.cat-group-toggle svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.16s ease;
+}
+.cat-group.collapsed .cat-group-toggle svg {
+  transform: rotate(-90deg);
+}
+.cat-group.collapsed .cat-list,
+.cat-group.collapsed .empty-tip {
+  display: none !important;
+}
+.cat-group .empty-tip {
+  padding: 18px 0;
+}
+
+/* ===== 图标选择器 =====
+   上面一行按用途分组的标签（横向可滑），下面铺当前这一组的图标，最多两行，不用滚 */
+.icon-suggest {
+  margin-bottom: 10px;
+}
+.icon-suggest-title {
+  margin-bottom: 6px;
+  font-size: var(--fs-12);
+  color: var(--brand);
+}
+.icon-suggest-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--brand-tint);
+}
+.icon-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.icon-tabs::-webkit-scrollbar {
+  display: none;
+}
+.icon-tab {
+  flex-shrink: 0;
+  font-size: var(--fs-12);
+  font-family: inherit;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.icon-tab.active {
+  background: var(--brand-tint);
+  border-color: var(--brand);
+  color: var(--brand);
+  font-weight: 500;
+}
+.icon-grid {
+  display: grid;
+  /* 每格至少 44px：320px 窄屏也满足触控标准 */
+  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--sink-soft);
+}
+.icon-chip {
+  font-size: var(--fs-20);
+  line-height: 1;
+  padding: 9px 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  background: transparent;
+  cursor: pointer;
+}
+.icon-chip:hover {
+  background: var(--sink);
+}
+.icon-chip.active {
+  background: var(--brand-tint);
+  border-color: var(--brand);
+}
+.icon-input {
+  margin-top: 8px;
+  text-align: center;
+}
+
+/* ===== 列表行：左滑删除 ===== */
+/* ===== 统计页 ===== */
+.stat-card {
+  position: relative;
+  background:
+    radial-gradient(circle at 92% 4%, rgba(242, 177, 192, 0.34), transparent 34%),
+    radial-gradient(circle at 4% 100%, rgba(221, 239, 231, 0.34), transparent 32%),
+    linear-gradient(135deg, #FFFDFB 0%, #FFF5F1 100%);
+  border: 1px solid rgba(226, 202, 194, 0.78);
+  border-radius: var(--r-xl);
+  padding: 18px 16px 16px;
+  margin-top: 4px;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+/* 支出 / 收入 / 结余三项同权：字号一致，只靠颜色和分隔线区分 */
+.stat-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+}
+.stat-item {
+  min-width: 0;
+  padding: 0 12px;
+}
+.stat-item:first-child { padding-left: 0; }
+.stat-item:last-child { padding-right: 0; }
+.stat-item + .stat-item {
+  border-left: 1px solid rgba(226, 202, 194, 0.68);
+}
+.stat-item-label {
+  font-size: var(--fs-14);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.stat-item-value {
+  margin-top: 6px;
+  font-size: var(--fs-20);
+  font-weight: 600;
+  letter-spacing: -0.2px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stat-item-value.income { color: var(--success); }
+.stat-item-value.balance { color: var(--brand); }
+.stat-sub {
+  margin-top: 12px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+
+.stat-section {
+  margin-top: 20px;
+}
+.stat-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.stat-section-head .stat-section-title {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+/* 支出 / 收入切换：比页面主控件小一号，保持"分类区块"的层级 */
+.stat-switch .type-btn {
+  padding: 4px 12px;
+}
+.stat-section-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-14);
+  font-weight: 600;
+  margin-bottom: 8px;
+  font-size: var(--fs-14);
+}
+.stat-section-sub {
+  font-size: var(--fs-12);
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+/* ===== 分类分布：环形扇形图 + 可点图例 =====
+   圆心放总额，右侧图例承担"具体是哪个分类、多少钱"；
+   图例整行可点 → 跳明细并带上该分类筛选。 */
+.stat-chart {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.56), transparent 56%),
+    var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.78);
+  border-radius: var(--r-lg);
+  padding: 17px;
+  box-shadow: var(--shadow-card);
+}
+.stat-donut {
+  position: relative;
+  width: 128px;
+  height: 128px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.stat-donut-hole {
+  position: absolute;
+  inset: 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #FFFDFB;
+  box-shadow: inset 0 0 0 1px rgba(226, 202, 194, 0.36);
+}
+.stat-donut-hole span {
+  font-size: var(--fs-11);
+  color: var(--text-2);
+}
+.stat-donut-hole b {
+  max-width: 72px;
+  margin-top: 2px;
+  font-size: var(--fs-16);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stat-legend {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.stat-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 0;
+  border: none;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stat-legend-row:active { background: var(--sink-soft); }
+.stat-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.stat-legend-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-12);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stat-legend-ratio {
+  flex-shrink: 0;
+  width: 32px;
+  text-align: right;
+  font-size: var(--fs-11);
+  color: var(--text-2);
+}
+.stat-legend-amount {
+  flex-shrink: 0;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.stat-legend-amount.income { color: var(--success); }
+.stat-legend-row.other {
+  cursor: default;
+  color: var(--text-2);
+}
+
+/* 320px 级窄屏：图和图例上下排，避免图例被挤成一条线 */
+@media (max-width: 360px) {
+  .stat-item { padding: 0 8px; }
+  .stat-item-value { font-size: 18px; }
+  .stat-chart {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .stat-donut {
+    align-self: center;
+  }
+}
+
+.stat-days {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 92px;
+  padding: 12px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.55), transparent),
+    var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.78);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+}
+.stat-day-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+.stat-day-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, var(--brand-soft), #DA7895);
+}
+.stat-day-bar.zero {
+  background: var(--line);
+}
+.stat-days-footer {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 2px 0;
+  font-size: var(--fs-11);
+  color: var(--text-2);
+}
+
+/* ===== 我的页 ===== */
+.mine-section-title {
+  margin: 20px 0 8px;
+  font-size: var(--fs-14);
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.3px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mine-section-title::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 3px rgba(242, 177, 192, 0.16);
+}
+.mine-section-title:first-of-type {
+  margin-top: 4px;
+}
+.setting-list {
+  background: var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.78);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 15px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-16);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.setting-row.static {
+  cursor: default;
+}
+.setting-row + .setting-row {
+  border-top: 1px solid var(--line);
+}
+.setting-row:active:not(.static) {
+  background: var(--sink-soft);
+}
+.setting-name {
+  font-weight: 600;
+}
+.setting-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-14);
+  color: var(--text-2);
+}
+.setting-value em {
+  font-style: normal;
+}
+/* 可点进下一层的行，右边给一个箭头，让人知道点得进去 */
+.setting-row .chev {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+/* 朝下 = 已展开；转成朝右 = 已收起（和明细页的分组标题一个逻辑） */
+.setting-row .chev.collapsed {
+  transform: rotate(-90deg);
+}
+/* 分类管理展开后的那块内容，跟上面的入口行连成一体 */
+#mine-cats-body {
+  /* 展开的内容在**同一张卡片里**，用一条分隔线跟上面那行分开，
+     底色再压一层（凹进去的感觉）——这样"盒子里的东西属于上面那一行"一眼可见。
+     之前它是卡片外的另一块，所以看不出点了那行能收起这些。 */
+  border-top: 1px solid var(--line);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(242, 177, 192, 0.1), transparent 36%),
+    var(--sink-soft);
+  padding: 14px 14px 4px;
+}
+#mine-cats-body .cat-group:last-child {
+  margin-bottom: 0;
+}
+.mine-hint {
+  margin-top: 8px;
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.mine-about {
+  padding: 10px 14px;
+  font-size: var(--fs-14);
+  color: var(--text-2);
+}
+.mine-about-mascot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.76);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+}
+.mascot-sm {
+  width: 48px;
+  height: 52px;
+  flex-shrink: 0;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 7px rgba(92, 59, 49, 0.1));
+}
+
+/* ===== 列表行：左滑删除 ===== */
+/* 左滑时露出来的红色「删除」提示。
+   它挂在行的父容器上（不是行里面），这样行往左滑、它还留在原位置，
+   正好填满让出来的那块空白 */
+.swipe-hint {
+  position: absolute;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 18px;
+  background: var(--danger);
+  color: #fff;
+  font-size: var(--fs-14);
+  font-weight: 500;
+  border-radius: var(--r-md);
+  pointer-events: none;
+  transition: background 0.12s ease;
+}
+/* 拖过阈值了：颜色加深，告诉用户"松手就删" */
+.swipe-hint.over {
+  background: #A93A34;
+}
+
+.list-item {
+  touch-action: pan-y; /* 竖向滚动还是浏览器管，横向手势交给我们 */
+  transition: background 0.12s ease;
+}
+/* 点行本体等于编辑，按下给一点底色反馈，让人知道点到了 */
+.list-item:active {
+  background: var(--sink-soft);
+}
+.list-item.swiping {
+  position: relative;
+  z-index: 2;
+  box-shadow: var(--shadow-swipe);
+}
+
+/* 系统开了「减弱动态效果」就把动画和过渡全关掉 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ===== 清单（顺手记的一种形态）=====
+   input[type=checkbox] 在 iOS 上是系统样式（够大、够清楚），不用自己做 */
+.ck-block { margin-top: 10px; }
+
+/* 清单进度：进度环 + 数字 + 顶部底色（0% 粉 → 100% 薄荷绿） */
+.ck-progress-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: var(--r-md);
+  background: var(--brand-tint);
+  overflow: hidden;
+}
+.ck-progress-head::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--mint-tint);
+  opacity: var(--ck-p, 0);
+  transition: opacity 0.35s ease;
+  pointer-events: none;
+}
+.ck-progress-head > * { position: relative; z-index: 1; }
+.ck-ring {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+}
+.ck-ring svg {
+  width: 44px;
+  height: 44px;
+  transform: rotate(-90deg);
+}
+.ck-ring-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.65);
+  stroke-width: 4;
+}
+.ck-ring-fill {
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 4;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.35s ease, stroke 0.3s ease;
+}
+.ck-progress-head.done .ck-ring-fill { stroke: var(--mint-fg); }
+.ck-ring-num {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.ck-progress-copy { min-width: 0; }
+.ck-progress-title {
+  font-size: var(--fs-14);
+  font-weight: 500;
+  color: var(--text);
+}
+.ck-progress-sub {
+  margin-top: 1px;
+  font-size: var(--fs-11);
+  color: var(--text-2);
+}
+.ck-mascot {
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  margin-left: auto;
+  object-fit: contain;
+}
+
+.ck-items { display: grid; gap: 6px; margin-top: 8px; }
+.ck-row { display: flex; align-items: center; gap: 8px; }
+.ck-box { width: 22px; height: 22px; flex-shrink: 0; accent-color: var(--brand); }
+.ck-text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-16);
+  font-family: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--card);
+  color: var(--text);
+}
+.ck-del {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-16);
+  font-family: inherit;
+  cursor: pointer;
+}
+.ck-add {
+  margin-top: 8px;
+  font-size: var(--fs-14);
+  font-family: inherit;
+  padding: 8px 14px;
+  min-height: 40px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--brand);
+  cursor: pointer;
+  width: 100%;
+}
+/* 清单里勾掉的项目：加删除线 + 变灰（只勾上却看不出变化，交互会很没有反馈） */
+.ck-row.done .ck-text {
+  text-decoration: line-through;
+  color: var(--text-2);
+  opacity: 0.75;
+}
+.ck-row.done { background: var(--sink-soft); border-radius: var(--r-sm); }
+
+/* ===== 记录页的输入卡：**独立弹层**（从底部升起）=====
+   为什么改：卡片原来和分类标签在同一个文档流里，一出现/消失就改变页面高度，
+   于是 iOS 的键盘滚动、我们的补偿滚动、内容重排全在同一层里互相打架 —— 怎么补都会抖。
+   放进独立图层后，**底下的分类列表全程一动不动**，抖动从根上消失（主流 App 都这么做）。 */
+#decision-card {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(73, 48, 44, 0.34);
+  padding: 0 8px calc(var(--kb-h, 0px) + 8px);   /* 键盘高度 + 8px 余量：底部按钮不会贴着键盘边 */
+}
+#decision-card:empty { display: none; }
+#decision-card .card {
+  position: relative;
+  width: 100%;
+  max-height: calc(100% - 32px);
+  overflow-y: auto;
+  margin: 0;
+  border: 1px solid rgba(226, 202, 194, 0.82);
+  border-bottom: none;
+  border-radius: var(--r-xl) var(--r-xl) 0 0;
+  padding: 22px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -12px 34px rgba(73, 48, 44, 0.18);
+  animation: sheetUp 0.18s ease-out;
+}
+#decision-card .card::before {
+  content: '';
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 34px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--line);
+  transform: translateX(-50%);
+}
+
+/* ===== 自绘数字键盘（记账卡专用）=====
+   为什么不用系统数字键盘：系统键盘是另一个浮层，和弹层叠在一起会互相挤（真机反馈）。
+   自绘之后键盘和弹层是同一图层，尺寸/配色/动画都由我们控制，也不用担心键盘把按钮盖住。
+   参考鲨鱼记账的布局：4 列 × 4 行，右侧一列是功能键。 */
+/* 记录卡里的二级分类（可选）：只有父分类下有子分类时才出现 */
+.subcat-block { margin-top: 10px; }
+.subcat-label {
+  margin-bottom: 6px;
+  font-size: var(--fs-12);
+  color: var(--text-2);
+}
+.subcat-label em { font-style: normal; opacity: .7; }
+.subcat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.subcat-chip {
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--text);
+  font-size: var(--fs-14);
+  font-family: inherit;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.subcat-chip.active {
+  background: var(--brand-tint);
+  border-color: transparent;
+  color: var(--brand);
+  font-weight: 500;
+}
+
+.amount-view {
+  flex: 1;
+  text-align: right;              /* 金额右对齐（和主流记账 App 一致） */
+  font-size: var(--fs-24);
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 2px 0;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.keypad {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+.keypad button {
+  height: 52px;                    /* 键够大：一列约 80px 宽 × 52px 高 */
+  border: 1px solid rgba(226, 202, 194, 0.58);
+  border-radius: 16px;
+  background: linear-gradient(180deg, #FFFDFB, var(--sink-soft));
+  color: var(--text);
+  font-size: var(--fs-20);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  box-shadow: 0 2px 5px rgba(92, 59, 49, 0.035);
+}
+.keypad button:active {
+  background: var(--sink);
+  transform: scale(0.98);
+}
+.keypad .kp-fn { color: var(--text-2); }
+
+
+/* 「完成」在键盘右下角（计算器习惯，拇指最顺手，且自绘键盘在时不会被遮挡） */
+.keypad .kp-ok {
+  background: linear-gradient(135deg, var(--brand), var(--brand-press));
+  color: var(--on-brand);
+  font-size: var(--fs-16);
+  font-weight: 600;
+}
+
+/* 主按钮（顺手记卡的「保存」）：放回卡片底部——弹层已经整体抬到键盘之上，底部是安全的 */
+.btn-primary {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 13px 0;
+  border: none;
+  border-radius: var(--r-md);
+  background: linear-gradient(135deg, var(--brand), var(--brand-press));
+  color: var(--on-brand);
+  font-size: var(--fs-16);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(166, 61, 94, 0.16);
+}
+.btn-primary:active { background: var(--brand-press); }
+
+/* 备注聚焦后数字键盘会收起，这里必须补一个仍然可见的保存入口。
+ * pointerdown 的提交逻辑在 app-v2.js 里，避免输入框先 blur 导致按钮消失。 */
+.remark-save {
+  display: none;
+}
+#decision-card .card.remark-focus .remark-save {
+  display: block;
+}
+
+/* ===== 完成按钮：收缩 → 画勾 → 粒子迸发 ===== */
+.keypad .kp-ok,
+.btn-primary {
+  position: relative;
+  overflow: visible;
+}
+.btn-done {
+  transform: scale(0.94);
+  transition: transform 0.12s ease;
+}
+.done-check {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: inherit;
+  pointer-events: none;
+}
+.done-check svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--on-brand);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 26;
+  stroke-dashoffset: 26;
+  animation: doneDraw 0.28s ease-out forwards;
+}
+.done-particle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+  animation: doneFly 0.42s ease-out forwards;
+}
+@keyframes doneDraw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes doneFly {
+  from { transform: translate(-50%, -50%) scale(0.8); opacity: 1; }
+  to {
+    transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px))) scale(0);
+    opacity: 0;
+  }
+}
+
+/* ===== 记录页的子 tab（支出 / 收入 / 顺手记）=====
+   复用明细页那套 .type-switch / .type-btn，四个页面语言统一；吸顶，滚的时候一直能切。 */
+#record-switch {
+  position: sticky;
+  top: var(--sticky-filter-h);
+  z-index: 4;
+  margin: 0 0 14px;
+  background: var(--sink);
+  /* 明细页里它是"贴着筛选行"的小控件；放记录页要占满一行，那就三格等宽、各自居中，
+     不能只让文字挤在左边（用户反馈"占了一行但文字只在左侧"） */
+  display: flex;
+  overflow: hidden;
+  box-shadow: 0 5px 16px rgba(92, 59, 49, 0.055);
+}
+#record-switch .record-switch-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 0;
+  border-radius: var(--r-pill);
+  background: var(--card);
+  box-shadow: var(--shadow-seg);
+  pointer-events: none;
+  will-change: transform, width;
+  z-index: 0;
+}
+#record-switch .type-btn {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  text-align: center;
+  padding: 10px 0;
+  font-size: var(--fs-14);
+}
+#record-switch .type-btn.active {
+  background: transparent;
+  box-shadow: none;
+}
+/* 三个分类组放进真正的横向轨道：拖动时前后页都会露出来 */
+.record-groups-viewport {
+  width: 100%;
+  overflow: hidden;
+  overflow-anchor: none;
+  contain: layout paint;
+}
+.record-groups-track {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: calc(300% + 24px);
+  will-change: transform;
+}
+.record-box .tag-group {
+  display: block;
+  flex: 0 0 calc((100% - 24px) / 3);
+  width: calc((100% - 24px) / 3);
+  min-width: 0;
+}
+/* 明细 / 统计的子 tab 动效：内容立即切换，仅让新内容做合成层入场 */
+.subtab-enter-right {
+  animation: subtabEnterRight 0.14s ease-out both;
+}
+.subtab-enter-left {
+  animation: subtabEnterLeft 0.14s ease-out both;
+}
+@keyframes subtabEnterRight {
+  from { opacity: 0; transform: translateX(12px); }
+}
+@keyframes subtabEnterLeft {
+  from { opacity: 0; transform: translateX(-12px); }
+}
+/* 子 tab 已经说明是哪一组了，原来那行分组标题（"支出"等）是重复信息，隐藏 */
+.record-box .tag-group-title { display: none; }
+
+/* ===== 分类管理：紧凑分组列表（设置页式）=====
+   旧版每行都是一张独立白卡、行间还留 8px，实际一行占 56px；
+   十几个分类要滑很久，看起来也散。现在改成"一组一张卡，行与行只用 1px 分隔线"：
+   行高约 40px，同样内容少占约 30% 高度，层级也更清楚。 */
+.cat-list {
+  gap: 0;
+  background: var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.78);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  box-shadow: 0 5px 14px rgba(92, 59, 49, 0.04);
+}
+/* 分类被删空时别留一条 2px 的"空边框" */
+.cat-list:empty { display: none; }
+.cat-list .list-item {
+  padding: 3px 6px 3px 12px;
+  gap: 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.cat-list .list-item + .list-item {
+  border-top: 1px solid rgba(226, 202, 194, 0.64);
+}
+.cat-list .list-item .item-icon {
+  width: 24px;
+  height: 24px;
+  font-size: var(--fs-14);
+  border-radius: 8px;
+}
+.cat-list .list-item .item-title {
+  font-weight: 400;
+  font-size: var(--fs-16);
+}
+.cat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.cat-title-row .item-title {
+  flex: 1;
+  min-width: 0;
+}
+.subcat-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 7px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--r-pill);
+  background: var(--sink-soft);
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  font-family: inherit;
+  cursor: pointer;
+}
+.subcat-toggle svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.16s ease;
+}
+.subcat-toggle.collapsed svg {
+  transform: rotate(-90deg);
+}
+/* 行高由按钮决定：34px + 上下各 3px ≈ 40px（比通栏的 44px 热区紧凑） */
+.cat-list .item-actions {
+  gap: 0;
+  padding-left: 4px;
+  border-left: none;
+}
+.cat-list .icon-btn { width: 34px; height: 34px; }
+.cat-list .icon-btn svg { width: 16px; height: 16px; }
+
+/* 二级分类：缩进 + 更轻的 ↳，不抢父分类的视觉 */
+.cat-list .list-item.sub-item {
+  padding-left: 32px;
+  background: linear-gradient(90deg, var(--sink-soft), rgba(252, 245, 241, 0.45));
+}
+.cat-list .list-item.sub-item .item-icon {
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+.cat-list .add-subcat { color: var(--brand); }
+/* 「+ 添加」用品牌浅底，别再用绿色（绿色在这个 app 里代表成功/收入） */
+.mini-btn.add-cat-btn {
+  color: var(--brand);
+  border-color: transparent;
+  background: var(--brand-tint);
+}
+.mini-btn.add-cat-btn:active { background: var(--sink); }
+
+/* 三组之间的呼吸收一点：外层已经是大卡片，再留 18px 会显得散 */
+#mine-cats-body .cat-group { margin-bottom: 14px; }
+#mine-cats-body .cat-group:last-child { margin-bottom: 0; }
+#mine-cats-body .group-bar { margin: 0 0 6px; }
+#mine-cats-body .cat-group .empty-tip { padding: 14px 0; }

@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#FAF1EB" />
+  <meta name="description" content="小可秒记 - 完全由你说了算的快速记录应用" />
+  <!-- 当前构建号：页面里的自动更新检查会拿它和服务器上的 index.html 比对 -->
+  <meta name="app-build" content="118" />
+  <title>小可秒记</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icons/icon-192.png" type="image/png" />
+  <link rel="preload" as="image" href="./icons/xiaoke-ip-idle.png" fetchpriority="high" />
+  <!-- iOS 加到主屏幕：它**不认 SVG**，必须有 PNG，否则桌面上的图标是空白/截图 -->
+  <link rel="apple-touch-icon" href="./icons/icon-180.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="秒记" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <!-- 带 ?v= 是为了强制浏览器重新下载：
+       之前踩过"改了代码但浏览器还在跑缓存里的旧 js"的坑，排查了半天 -->
+  <script>
+    /* 手机端自动更新检查（v65）
+       背景：手机上经常被页面缓存 / Service Worker 卡在旧版本，手动刷新也不一定管用。
+       做法：用 cache: no-store 重新拉一次 index.html，比较 meta app-build；
+       服务器上的版本更高就带新版本号强制跳转。file:// 不跑（本来就读本地文件）。 */
+    (function () {
+      var meta = document.querySelector('meta[name="app-build"]');
+      var current = meta ? Number(meta.content) : 0;
+      if (!current || location.protocol === 'file:') return;
+      var KEY = 'miaojia-update-tried';
+      function check() {
+        fetch('./index.html?check=' + Date.now(), { cache: 'no-store' })
+          .then(function (r) { return r.text(); })
+          .then(function (html) {
+            var m = html.match(/<meta\s+name="app-build"\s+content="(\d+)"/i);
+            if (!m) return;
+            var fresh = Number(m[1]);
+            if (!fresh || fresh <= current) return;
+            try {
+              if (sessionStorage.getItem(KEY) === String(fresh)) return;
+              sessionStorage.setItem(KEY, String(fresh));
+            } catch (e) { /* 隐私模式忽略 */ }
+            var url = new URL('./index.html', location.href);
+            url.searchParams.set('v', fresh);
+            url.searchParams.set('t', Date.now());
+            location.replace(url.toString());
+          })
+          .catch(function () { /* 断网或服务器没开：保持现状 */ });
+      }
+      window.addEventListener('load', function () { setTimeout(check, 800); });
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') check();
+      });
+    })();
+  </script>
+  <link rel="stylesheet" href="./css/style.css?v=118" />
+</head>
+<body>
+  <!-- 初始化失败时在这里把原因写出来。不能只弹个 alert 就留一片空白，
+       那样看着就像"数据都没了" -->
+  <div id="fatal-tip" class="fatal-tip hidden"></div>
+
+  <!-- 提醒到点：顶部横幅（页面开着时才会弹，这是浏览器的限制） -->
+  <div id="remind-banner" class="remind-banner hidden">
+    <div class="remind-body">
+      <div class="remind-title" id="remind-title">提醒</div>
+      <div class="remind-text" id="remind-text"></div>
+    </div>
+    <div class="remind-actions">
+      <button id="remind-goto" class="remind-btn">去看</button>
+      <button id="remind-ok" class="remind-btn primary">知道了</button>
+    </div>
+  </div>
+
+  <!-- 顶部标题栏。副标题去掉了：原来那句「有金额→记账 · 无金额→顺手记」是"打字入口"的规则，
+       现在只有点选一条路，规则就不存在了 -->
+  <!-- 记录页（默认首页）：统一输入框 -->
+  <section id="page-record" class="page active">
+    <!-- 记录状态并入页题，不再单独占一张陪伴卡 -->
+    <div class="list-header record-header">
+      <span>记录</span>
+      <div class="record-companion" id="record-companion">
+        <div class="companion-copy">
+          <b id="companion-title">今天还没有记录</b>
+          <span id="companion-sub">小可猫帮你看着账本</span>
+        </div>
+        <img class="companion-cat" id="companion-cat" src="./icons/xiaoke-ip-idle.png" alt=""
+          loading="eager" fetchpriority="high" decoding="async">
+      </div>
+    </div>
+    <!-- 支出 / 收入 / 顺手记 三个方向用子 tab 分开：只显示当前这一组的标签，
+         页面短、不用滑，也顺带说明"现在用的是哪种模板"（记账=数字键盘，顺手记=文字） -->
+    <div class="type-switch" id="record-switch">
+      <span class="record-switch-indicator" aria-hidden="true"></span>
+      <button class="type-btn active" data-group="expense">支出</button>
+      <button class="type-btn" data-group="income">收入</button>
+      <button class="type-btn" data-group="notes">顺手记</button>
+    </div>
+    <div class="record-box">
+      <!-- 分类标签：点一下直接记，长按拖动排序。
+           这里是记录页唯一的主界面——没有输入框，也就不存在"两条路"。
+           **不做「展开全部」**：分类就十来个，折叠按钮本身就是噪音（用户反馈三次）。 -->
+      <div class="tag-rows">
+        <div class="record-groups-viewport">
+          <div class="record-groups-track">
+            <div class="tag-group">
+              <div class="tag-group-title expense">支出</div>
+              <div class="tag-row-box" id="tag-row-expense" data-kind="expense"></div>
+            </div>
+            <div class="tag-group">
+              <div class="tag-group-title income">收入</div>
+              <div class="tag-row-box" id="tag-row-income" data-kind="income"></div>
+            </div>
+            <div class="tag-group">
+              <div class="tag-group-title note">顺手记</div>
+              <div class="tag-row-box" id="tag-row-note" data-kind="note"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 输入卡的容器必须留在 .tag-rows 里：
+             卡片本身是 fixed 独立弹层，不参与横向分类轨道（见 placeCardAfter）。
+             以前这里用 appendChild 把卡片"搬"进分组——搬节点会让正在聚焦的输入框失焦，
+             键盘闪一下再弹回来，真机上就是"页面先上顶再下落"。
+             空着的时候靠 #decision-card:empty 隐藏，不占位。 -->
+        <div id="decision-card"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 明细页：类型是一级；顺手记在同一数据范围上按日期或按分类分组；筛选只控制数据范围 -->
+  <section id="page-detail" class="page">
+    <div class="list-header">
+      <span>明细</span>
+      <img class="page-ip hidden" id="detail-page-ip" src="./icons/xiaoke-ip-think.png" alt=""
+        loading="lazy" decoding="async">
+    </div>
+
+    <!-- 吸顶筛选栏：左边选类型（一级），右边只有一个筛选入口（二级） -->
+    <div class="filter-bar">
+      <div class="type-switch" id="type-switch">
+        <button class="type-btn active" data-type="expense">支出</button>
+        <button class="type-btn" data-type="income">收入</button>
+        <button class="type-btn" data-type="notes">顺手记</button>
+      </div>
+      <button class="filter-btn" id="detail-filter-btn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 5.5h17l-6.5 7.6V19l-4 1.6v-7.5L3.5 5.5z"/></svg>
+        <span id="detail-filter-label">全部</span>
+      </button>
+    </div>
+
+    <!-- 明细所有类型共用搜索 -->
+    <div id="detail-search-shell" class="detail-search-shell hidden">
+      <div id="detail-search-bar" class="detail-search-bar">
+        <svg class="detail-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="6.5"></circle>
+          <path d="m15.5 15.5 4 4"></path>
+        </svg>
+        <input id="detail-search-input" type="search" autocomplete="off" spellcheck="false">
+        <button type="button" id="detail-search-clear" class="detail-search-clear hidden" aria-label="清除搜索">×</button>
+      </div>
+    </div>
+    <div id="detail-list" class="list"></div>
+    <div id="detail-empty" class="empty-state hidden">
+      <div class="empty-scene">
+        <div class="empty-notebook"></div>
+        <img class="empty-cat" id="detail-empty-cat" src="./icons/xiaoke-ip-write.png" alt=""
+          loading="lazy" decoding="async">
+      </div>
+      <div class="empty-text" id="detail-empty-text"></div>
+      <button class="empty-action" id="detail-empty-action" type="button">去记一笔</button>
+    </div>
+  </section>
+
+  <!-- 统计页 -->
+  <section id="page-stats" class="page">
+    <div class="list-header">
+      <span>统计</span>
+      <img class="page-ip hidden" id="stats-page-ip" src="./icons/xiaoke-ip-think.png" alt=""
+        loading="lazy" decoding="async">
+    </div>
+    <div class="stats-range-bar">
+      <div class="sort-switch" data-list="stats">
+        <button class="sort-btn active" data-range="today">今日</button>
+        <button class="sort-btn" data-range="week">本周</button>
+        <button class="sort-btn" data-range="thisMonth">本月</button>
+        <button class="sort-btn" data-range="lastMonth">上月</button>
+        <button class="sort-btn stats-date-btn" id="stats-day-btn" data-range="day">选择日期</button>
+      </div>
+    </div>
+
+    <div class="stat-card">
+      <div class="stat-summary">
+        <div class="stat-item">
+          <div class="stat-item-label" id="stat-label">本月支出</div>
+          <div class="stat-item-value" id="stat-expense">¥0</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-item-label" id="stat-label-income">本月收入</div>
+          <div class="stat-item-value income" id="stat-income">¥0</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-item-label">结余</div>
+          <div class="stat-item-value balance" id="stat-balance">¥0</div>
+        </div>
+      </div>
+      <div class="stat-sub" id="stat-note-count">顺手记 0 条</div>
+    </div>
+
+    <div class="stat-section">
+      <div class="stat-section-head">
+        <div class="stat-section-title"><span id="stat-cats-title">花在哪</span><span class="stat-section-sub" id="stat-cats-total"></span></div>
+        <div class="type-switch stat-switch" id="stat-cat-switch">
+          <button class="type-btn active" data-stat-type="expense">支出</button>
+          <button class="type-btn" data-stat-type="income">收入</button>
+        </div>
+      </div>
+      <div id="stat-cats" class="stat-cats"></div>
+      <div id="stat-cats-empty" class="empty-state hidden">
+        <div class="stat-empty-scene">
+          <div class="stat-mini-bars"><i></i><i></i><i></i><i></i></div>
+          <img class="stat-empty-cat" id="stat-cats-empty-cat" src="./icons/xiaoke-ip-sleep.png" alt=""
+            loading="lazy" decoding="async">
+        </div>
+        <div class="empty-text" id="stat-cats-empty-text">这个范围里还没有支出</div>
+      </div>
+    </div>
+
+    <div class="stat-section" id="stat-days-section">
+      <div class="stat-section-title">每天花了多少</div>
+      <div id="stat-days" class="stat-days"></div>
+      <div id="stat-days-footer" class="stat-days-footer"></div>
+    </div>
+  </section>
+
+  <!-- 我的页：分类管理 + 显示偏好 + 数据 -->
+  <section id="page-mine" class="page">
+    <div class="list-header">
+      <span>我的</span>
+      <img class="page-ip" src="./icons/xiaoke-ip-idle.png" alt=""
+        loading="lazy" decoding="async">
+    </div>
+
+    <!-- 分类管理：点一下在本页展开，不跳二级页。
+         展开的内容**放在同一张卡片里**（用分隔线隔开）——
+         之前它是卡片外的另一块，看不出"点上面那行能收起下面这些东西" -->
+    <div class="setting-list" id="mine-cats-card">
+      <button class="setting-row" id="cats-toggle" aria-expanded="true">
+        <span class="setting-name">分类管理</span>
+        <span class="setting-value">
+          <em id="mine-cat-summary"></em>
+          <svg class="chev" id="cats-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15 17.5 9.5"/></svg>
+        </span>
+      </button>
+
+      <div id="mine-cats-body">
+        <!-- 支出分类 -->
+        <div class="cat-group" data-cat-group="expense">
+          <div class="group-bar">
+            <span class="group-title-wrap">
+              <span class="group-title">支出分类<em class="group-count" id="cat-count-expense"></em></span>
+              <button type="button" class="cat-group-toggle" data-cat-group-toggle="expense" aria-expanded="true" aria-label="收起支出分类">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15l5.5-5.5"/></svg>
+              </button>
+            </span>
+            <button class="add-cat-btn mini-btn ok" data-type="expense" data-kind="expense">+ 添加</button>
+          </div>
+          <div id="cat-list-expense" class="list cat-list"></div>
+          <div id="cat-empty-expense" class="empty-tip">还没有支出分类</div>
+        </div>
+
+        <!-- 收入分类 -->
+        <div class="cat-group" data-cat-group="income">
+          <div class="group-bar">
+            <span class="group-title-wrap">
+              <span class="group-title">收入分类<em class="group-count" id="cat-count-income"></em></span>
+              <button type="button" class="cat-group-toggle" data-cat-group-toggle="income" aria-expanded="true" aria-label="收起收入分类">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15l5.5-5.5"/></svg>
+              </button>
+            </span>
+            <button class="add-cat-btn mini-btn ok" data-type="expense" data-kind="income">+ 添加</button>
+          </div>
+          <div id="cat-list-income" class="list cat-list"></div>
+          <div id="cat-empty-income" class="empty-tip">还没有收入分类</div>
+        </div>
+
+        <!-- 顺手记分类 -->
+        <div class="cat-group" data-cat-group="note">
+          <div class="group-bar">
+            <span class="group-title-wrap">
+              <span class="group-title">顺手记分类<em class="group-count" id="cat-count-note"></em></span>
+              <button type="button" class="cat-group-toggle" data-cat-group-toggle="note" aria-expanded="true" aria-label="收起顺手记分类">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15l5.5-5.5"/></svg>
+              </button>
+            </span>
+            <button class="add-cat-btn mini-btn ok" data-type="note" data-kind="note">+ 添加</button>
+          </div>
+          <div id="cat-list-note" class="list cat-list"></div>
+          <div id="cat-empty-note" class="empty-tip">还没有顺手记分类</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 只有真的折叠过明细里的分组时才出现，平时不占位置 -->
+    <div class="setting-list hidden" id="expand-all-row">
+      <button class="setting-row" id="expand-all-btn">
+        <span class="setting-name">全部展开</span>
+        <span class="setting-value">清掉明细里的折叠记忆</span>
+      </button>
+    </div>
+
+    <!-- ===== 数据备份 ===== -->
+    <div class="mine-section-title">提醒</div>
+    <div class="setting-list">
+      <button class="setting-row" id="notify-btn">
+        <span class="setting-name">系统通知</span>
+        <span class="setting-value" id="notify-state">点一下开启<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5 15 12l-5.5 5.5"/></svg></span>
+      </button>
+      <button class="setting-row" id="test-remind-btn">
+        <span class="setting-name">测试提醒</span>
+        <span class="setting-value">10 秒后弹一条</span>
+      </button>
+    </div>
+    <div class="mine-hint">顺手记选「提醒」分类时可以设提醒时间，到点会在页面顶部弹出来。
+      <b>页面被完全关掉之后没法提醒</b>，这是浏览器的限制——页面开着（哪怕切到别的标签）才会响。</div>
+
+    <!-- ===== 数据备份 ===== -->
+    <div class="mine-section-title">数据备份</div>
+    <div class="setting-list">
+      <button class="setting-row" id="export-btn">
+        <span class="setting-name">导出备份（.json）</span>
+        <span class="setting-value">用来恢复数据<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5 15 12l-5.5 5.5"/></svg></span>
+      </button>
+      <button class="setting-row" id="export-csv-btn">
+        <span class="setting-name">导出表格（.csv）</span>
+        <span class="setting-value">用 Excel 打开看<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5 15 12l-5.5 5.5"/></svg></span>
+      </button>
+      <button class="setting-row" id="import-btn">
+        <span class="setting-name">导入备份</span>
+        <span class="setting-value">用文件覆盖现在的内容<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6.5 15 12l-5.5 5.5"/></svg></span>
+      </button>
+    </div>
+    <div class="mine-hint">数据只在这台设备的浏览器里，清缓存、换设备、卸载都会看不到。<b>建议每隔一段时间导出一份放着。</b></div>
+    <input type="file" id="import-file" accept="application/json,.json" class="hidden" />
+
+    <!-- ===== 关于 ===== -->
+    <div class="mine-section-title">关于</div>
+    <div class="mine-about mine-about-mascot">
+      <img class="mascot-sm" src="./icons/xiaoke-ip-idle.png" alt=""
+        loading="lazy" decoding="async">
+      <span>小可秒记 · 本地版 · <span id="mine-version">—</span></span>
+    </div>
+    <div class="mine-about" id="mine-counts"></div>
+    <div class="mine-hint">数据只存在这台设备的浏览器里，不上传；换设备、清缓存或卸载都会看不到。</div>
+  </section>
+
+  <!-- 底部导航 -->
+  <nav class="tab-bar">
+    <button class="tab-btn active" data-page="page-record">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L18.4 9.6a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg>
+      <span>记录</span>
+    </button>
+    <button class="tab-btn" data-page="page-detail">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16"/><path d="M4 12h16"/><path d="M4 17.5h10"/></svg>
+      <span>明细</span>
+    </button>
+    <button class="tab-btn" data-page="page-stats">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4"/><path d="M4 20h16"/><rect x="7.5" y="12" width="3.2" height="5" rx="1"/><rect x="13.3" y="8" width="3.2" height="9" rx="1"/></svg>
+      <span>统计</span>
+    </button>
+    <button class="tab-btn" data-page="page-mine">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20c.7-3.6 3.7-5.8 7.2-5.8s6.5 2.2 7.2 5.8"/></svg>
+      <span>我的</span>
+    </button>
+  </nav>
+
+  <!-- 重命名弹窗 -->
+  <div id="rename-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-title">重命名分类</div>
+      <input id="rename-input" class="text-input" placeholder="输入新名称">
+      <div class="modal-actions">
+        <button id="rename-cancel" class="mini-btn">取消</button>
+        <button id="rename-confirm" class="mini-btn ok">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 记账条目编辑弹窗：改金额 / 分类 / 备注 -->
+  <div id="record-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-title">编辑记账</div>
+      <button type="button" id="edit-record-date-open" class="record-date-row">
+        <span>记录日期</span>
+        <span class="record-date-value"><b id="edit-record-date-label">今天</b><i>›</i></span>
+      </button>
+      <div class="field-label">金额</div>
+      <div class="amount-row">
+        <input id="edit-amount" class="amount-input" inputmode="decimal" placeholder="0">
+        <span class="amount-unit">元</span>
+      </div>
+      <div class="field-label">分类</div>
+      <div id="edit-cats" class="cat-chips"></div>
+      <div class="field-label hidden" id="edit-subcat-label">二级分类</div>
+      <div id="edit-subcats" class="cat-chips hidden"></div>
+      <div class="field-label">备注</div>
+      <input id="edit-remark" class="text-input" placeholder="买的是什么">
+      <div class="modal-actions">
+        <button id="record-modal-cancel" class="mini-btn">取消</button>
+        <button id="record-modal-confirm" class="mini-btn ok">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 顺手记编辑弹窗：改文字 / 分类 / 备注 -->
+  <div id="note-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-title">编辑顺手记</div>
+      <button type="button" id="edit-note-date-open" class="record-date-row">
+        <span>记录日期</span>
+        <span class="record-date-value"><b id="edit-note-date-label">今天</b><i>›</i></span>
+      </button>
+      <div class="field-label">标题（可选）</div>
+      <input id="note-edit-title" class="text-input" placeholder="如：买药">
+      <div id="note-edit-text-field">
+        <div class="field-label note-content-label" id="note-edit-text-label">内容</div>
+        <input id="note-edit-text" class="text-input" placeholder="一句话">
+      </div>
+      <div class="field-label">分类</div>
+      <div id="note-edit-cats" class="cat-chips"></div>
+      <div class="field-label hidden" id="note-edit-subcat-label">二级分类</div>
+      <div id="note-edit-subcats" class="cat-chips hidden"></div>
+      <!-- 清单项目：只有"这条顺手记是清单"时才显示（见 openEditNoteModal） -->
+      <div id="note-edit-items-wrap" class="hidden">
+        <div class="field-label">清单项目</div>
+        <div class="ck-progress-head" id="note-edit-ck-head">
+          <div class="ck-ring">
+            <svg viewBox="0 0 36 36" aria-hidden="true">
+              <circle class="ck-ring-bg" cx="18" cy="18" r="15"></circle>
+              <circle class="ck-ring-fill" cx="18" cy="18" r="15"></circle>
+            </svg>
+            <b class="ck-ring-num">0/0</b>
+          </div>
+          <div class="ck-progress-copy">
+            <div class="ck-progress-title">清单进度</div>
+            <div class="ck-progress-sub">还没有项目</div>
+          </div>
+          <img class="ck-mascot hidden" src="./icons/xiaoke-ip-cheer.png" alt=""
+            loading="lazy" decoding="async">
+        </div>
+        <div id="note-edit-items" class="ck-items"></div>
+        <button type="button" id="note-edit-add" class="ck-add">＋ 加一项</button>
+      </div>
+      <div class="field-label">备注</div>
+      <input id="note-edit-remark" class="text-input" placeholder="可留空">
+      <div class="modal-actions">
+        <button id="note-modal-cancel" class="mini-btn">取消</button>
+        <button id="note-modal-confirm" class="mini-btn ok">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 密码编辑弹窗：名称和密码分开，密码默认隐藏 -->
+  <div id="password-edit-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-title">编辑密码</div>
+      <button type="button" id="edit-password-date-open" class="record-date-row">
+        <span>记录日期</span>
+        <span class="record-date-value"><b id="edit-password-date-label">今天</b><i>›</i></span>
+      </button>
+      <div class="field-label">密码名称</div>
+      <input id="password-edit-name" class="text-input" placeholder="如：微信">
+      <div class="field-label">实际密码</div>
+      <div class="secret-input-row">
+        <input id="password-edit-value" class="text-input" type="password" placeholder="输入密码"
+          autocapitalize="none" autocomplete="new-password" spellcheck="false">
+        <button type="button" id="password-edit-toggle" class="secret-toggle">显示</button>
+      </div>
+      <div class="password-security-note">仅保存在本机浏览器，未加密。</div>
+      <div class="modal-actions">
+        <button id="password-modal-cancel" class="mini-btn">取消</button>
+        <button id="password-modal-confirm" class="mini-btn ok">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 分类编辑弹窗 -->
+  <div id="cat-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-title">编辑分类</div>
+      <div id="cat-parent-hint" class="cat-parent-hint hidden"></div>
+      <div class="field-label">分类名称</div>
+      <input id="cat-name-input" class="text-input" placeholder="如：餐饮">
+      <!-- 只在记账那套分类里出现：这个是支出还是收入 -->
+      <div id="cat-kind-field">
+        <div class="field-label">类型</div>
+        <div class="cat-chips" id="cat-kind-chips"></div>
+      </div>
+      <div id="cat-icon-field">
+        <div class="field-label">选一个图标</div>
+        <div id="icon-suggest" class="icon-suggest hidden">
+          <div class="icon-suggest-title" id="icon-suggest-title">推荐</div>
+          <div class="icon-suggest-grid" id="icon-suggest-grid"></div>
+        </div>
+        <div id="icon-tabs" class="icon-tabs"></div>
+        <div id="icon-grid" class="icon-grid"></div>
+        <input id="cat-icon-input" class="text-input icon-input" placeholder="也可以直接输入或粘贴一个 emoji">
+      </div>
+      <div class="modal-actions">
+        <button id="cat-modal-cancel" class="mini-btn">取消</button>
+        <button id="cat-modal-confirm" class="mini-btn ok">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 时间范围弹层：全部 / 本月 / 上月 + 回到今天 -->
+  <div id="range-sheet" class="sheet hidden">
+    <div class="sheet-box filter-box">
+      <div class="sheet-head">筛选</div>
+      <div class="filter-sec">
+        <div class="filter-sec-title">时间</div>
+        <div class="filter-chips" id="filter-time-chips">
+          <button type="button" class="filter-chip" data-range="all">全部</button>
+          <button type="button" class="filter-chip" data-range="week">本周</button>
+          <button type="button" class="filter-chip" data-range="thisMonth">本月</button>
+          <button type="button" class="filter-chip" data-range="lastMonth">上月</button>
+          <button type="button" class="filter-chip" data-range="today">今天</button>
+          <button type="button" class="filter-chip" data-range="yesterday">昨天</button>
+          <button type="button" class="filter-chip" data-range="pick" id="filter-pick-date">选择日期…</button>
+        </div>
+      </div>
+      <div class="filter-sec">
+        <div class="filter-sec-title">只看分类</div>
+        <div class="filter-chips" id="filter-cat-chips"></div>
+      </div>
+      <div class="sheet-foot">
+        <button type="button" id="filter-reset" class="mini-btn">清除筛选</button>
+        <button type="button" id="filter-close" class="mini-btn ok">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 选择日期范围：第一次点开始，第二次点结束；只选一天时为单日 -->
+  <div id="date-sheet" class="sheet hidden">
+    <div class="sheet-box date-box">
+      <div class="sheet-head" id="date-sheet-title">选择开始日期</div>
+      <div class="cal-head">
+        <button type="button" class="cal-nav" id="cal-prev" aria-label="上个月">‹</button>
+        <div class="cal-title" id="cal-title"></div>
+        <button type="button" class="cal-nav" id="cal-next" aria-label="下个月">›</button>
+      </div>
+      <div class="cal-week">
+        <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+      </div>
+      <div class="cal-grid" id="cal-grid"></div>
+      <div class="sheet-foot">
+        <button type="button" id="cal-cancel" class="mini-btn">取消</button>
+        <button type="button" id="cal-today" class="mini-btn">今天</button>
+        <button type="button" id="cal-confirm" class="mini-btn ok" disabled>确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 提醒时间：自己的选择面板（不用系统控件，风格才跟界面一致） -->
+  <div id="remind-sheet" class="sheet hidden">
+    <div class="sheet-box">
+      <div class="sheet-head">选提醒时间</div>
+      <div class="remind-quick" id="remind-sheet-quick">
+        <button type="button" data-min="30">30 分钟后</button>
+        <button type="button" data-min="60">1 小时后</button>
+        <button type="button" data-today="20">今天 20:00</button>
+        <button type="button" data-tomorrow="9">明天 9:00</button>
+      </div>
+      <!-- 传统的三列滚轮：日期 / 时 / 分。上下滑动，中间那格是选中的 -->
+      <div class="wheel" id="remind-wheel">
+        <div class="wheel-band"></div>
+        <div class="wheel-col" id="remind-days"></div>
+        <div class="wheel-col" id="remind-hours"></div>
+        <div class="wheel-col" id="remind-minutes"></div>
+      </div>
+      <div class="sheet-foot">
+        <button type="button" id="remind-sheet-cancel" class="mini-btn">取消</button>
+        <button type="button" id="remind-sheet-clear" class="mini-btn">清除</button>
+        <button type="button" id="remind-sheet-ok" class="mini-btn ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 备注自动子分类：保存前让用户确认，取消则留在原输入卡里 -->
+  <div id="auto-subcat-sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="auto-subcat-title">
+    <div class="sheet-box auto-subcat-box">
+      <div class="sheet-head" id="auto-subcat-title">新建子分类？</div>
+      <div class="auto-subcat-preview">
+        <div class="auto-subcat-path">
+          <span id="auto-subcat-parent">餐饮</span>
+          <i>›</i>
+          <b id="auto-subcat-name">奶茶</b>
+        </div>
+        <p>以后可以把这类记录单独归在一起。备注和金额不会改变。</p>
+      </div>
+      <div class="sheet-foot">
+        <button type="button" id="auto-subcat-skip" class="mini-btn">仅保存</button>
+        <button type="button" id="auto-subcat-create" class="mini-btn ok">新建并保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 撤销提示条：确认后 3 秒内出现 -->
+  <div id="undo-toast" class="undo-toast hidden">
+    <span id="undo-text">已记录</span>
+    <button id="undo-btn">撤销</button>
+  </div>
+
+  <!-- 逻辑分两层：core.js 是纯逻辑（可单测），app-v2.js 是界面与数据库。
+       顺序不能换，app-v2.js 启动时会去读 window.MiaojiaCore。
+       （原 js/app.js 保留未删，回滚只需把下面改回 ./js/app.js） -->
+  <script src="./js/core.js?v=118"></script>
+  <script src="./js/app-v2.js?v=118"></script>
+</body>
+</html>

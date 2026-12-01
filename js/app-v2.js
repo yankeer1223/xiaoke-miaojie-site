@@ -1,0 +1,5232 @@
+'use strict';
+
+/* ================================================================
+ * 小可秒记 · 核心逻辑（修复版 v2）
+ * 模块一：统一快速入口（有金额→记账、无金额→顺手记）
+ * 数据全部存本地 IndexedDB，不依赖网络
+ *
+ * 本文件与 js/app.js 的功能完全一致，只是把影响正常使用的 bug 修掉了：
+ *  1. 删掉全部调试用 alert（原来打开页面/点一下都会弹窗）
+ *  2. 首次初始化分类后回读数据库拿 id（原来第一次用编辑/删除分类是失效的）
+ *  3. 删掉重复的 document 点击委托（原来删除分类会弹两次确认框）
+ *  4. 「记为记账」不再把金额渲染成 undefined
+ *  5. 待分类归类时丢掉旧 id（原来会覆盖掉 id 相同的账目）
+ *  6. 列表里的用户输入统一转义，分类被改名/删除后有显示兜底
+ *  7. 编辑/新增分类的撤销真正生效
+ *  8. 切分类 chip 时保留用户已经改过的金额
+ *  9. 默认分类用「一个事务里先数再写」的方式初始化，多标签页同时打开不会写重复
+ * 10. 撤销只有一个"当前动作"，新动作一开始就作废旧撤销，避免撤错东西
+ * ================================================================ */
+
+/* ---------- 1. 小工具 ---------- */
+const $ = (sel) => document.querySelector(sel);
+
+/* 触摸设备上**绝对不要自动抢焦点**。
+ *
+ * 这是手机实测踩出来的：为了"连续记录"，保存后本来会把光标放回输入框，
+ * 在电脑上没问题；在手机上这个 focus() 会立刻把键盘再唤起来，
+ * 结果就是"点了对勾键盘也不收，一直在遮挡"。
+ * 打开弹窗、点标签同理——一抢焦点就把下面的内容盖住。
+ *
+ * 所以在触摸设备上只做"选中"，让用户自己决定什么时候弹键盘。 */
+function isTouchDevice() {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) return true;
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      return window.matchMedia('(hover: none)').matches;
+    }
+  } catch (e) { /* 环境不全就算了，当桌面处理 */ }
+  return false;
+}
+
+function focusIfDesktop(el) {
+  if (!el || isTouchDevice()) return;
+  el.focus();
+}
+
+// 收键盘。点标签这类"明确的下一步动作"之前先收掉，
+// 否则键盘还占着半屏，点完也看不到下面的东西。
+function dismissKeyboard() {
+  try {
+    const el = document.activeElement;
+    if (el && typeof el.blur === 'function' && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) el.blur();
+  } catch (e) { /* 忽略 */ }
+}
+
+// 纯逻辑都在 js/core.js（浏览器里是 window.MiaojiaCore），这里只做转发。
+// 放在前面加载，所以下面可以放心地直接把它的函数当本地函数用。
+const Core = (typeof window !== 'undefined' && window.MiaojiaCore) ? window.MiaojiaCore : null;
+if (!Core) throw new Error('js/core.js 没加载成功，检查一下 index.html 里 <script> 的顺序');
+
+const { escapeHtml, fmtTime, fmtAmount, dayKey, groupBy, UNKNOWN_CAT } = Core;
+
+// 带上当前分类表的转发：调用处写法保持和以前完全一致
+const matchCategory = (text, type) => Core.matchCategory(text, CATEGORIES, type);
+const catSortIndex = (name, type) => Core.catSortIndex(name, type, CATEGORIES);
+const sortByMode = (list, mode, type, catOf) => Core.sortByMode(list, mode, type, CATEGORIES, catOf);
+const fmtDayLabel = (ts) => Core.fmtDayLabel(ts);
+const inRange = (ts, range, nowTs) => Core.inRange(ts, range, nowTs);
+
+// 本机偏好（排序 / 筛选 / 折叠记忆 / 提醒开关）统一走 core 里的偏好模块，
+// 键名沿用老的，老用户的设置不会丢。声明要放在 state 之前，state 初始化时会读。
+function safeStorage() {
+  try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch (e) { return null; }
+}
+const prefs = Core.createPrefs(safeStorage());
+const loadFilterPref = (key) => prefs.getFilter(key);
+const saveFilterPref = (key, value) => prefs.setFilter(key, value);
+
+// 明细页把原来的「记账 / 顺手记」两个列表合成了一个，偏好也合并成一份。
+// 第一次进来时继承「记账」那一份，用户原来选的排序/筛选不会白设。
+if (!prefs.hasSort('detail')) prefs.setSort('detail', prefs.getSort('bills'));
+if (!prefs.hasFilter('detail')) prefs.setFilter('detail', prefs.getFilter('bills'));
+
+/* ---------- 列表行的小图标 ----------
+ * 以前每行挂两个「编辑」「删除」文字按钮，一屏全是字。现在换成图标按钮：
+ * 功能、class 名、data-id、事件委托全部不变，只是画法变了。 */
+const SVG_EDIT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L18.4 9.6a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5 17.5 10.5"/></svg>';
+const SVG_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M9.5 7V5.4A1.4 1.4 0 0 1 10.9 4h2.2a1.4 1.4 0 0 1 1.4 1.4V7"/><path d="M6.6 7 7.4 19.1A1.6 1.6 0 0 0 9 20.6h6A1.6 1.6 0 0 0 16.6 19.1L17.4 7"/><path d="M10.5 10.8v6M13.5 10.8v6"/></svg>';
+const SVG_PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+const SVG_EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.7 12s3.5-6 9.3-6 9.3 6 9.3 6-3.5 6-9.3 6-9.3-6-9.3-6z"/><circle cx="12" cy="12" r="2.7"/></svg>';
+const SVG_EYE_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.7 12s3.5-6 9.3-6 9.3 6 9.3 6-3.5 6-9.3 6-9.3-6-9.3-6z"/><circle cx="12" cy="12" r="2.7"/><path d="m4 4 16 16"/></svg>';
+const SVG_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="10.5" height="10.5" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>';
+const SVG_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+// 分组标题前面那个折叠箭头：展开时朝下，折叠时转 90° 朝右
+const SVG_CARET = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15 17.5 9.5"/></svg>';
+
+// cls 里可以带 danger 之类的修饰类；aria-label 和 title 都写上，读屏和长按提示都能用
+function iconBtn(cls, label, svg, id) {
+  return `<button class="icon-btn ${cls}" data-id="${id}" aria-label="${label}" title="${label}">${svg}</button>`;
+}
+
+/* ---------- 2. 分类词表（记账 / 顺手记 两套，用户可编辑） ---------- */
+// 记账默认分类（首次初始化时使用）
+const DEFAULT_EXPENSE_CATEGORIES = [
+  { name: '餐饮', icon: '🍜', keywords: ['咖啡', '奶茶', '饭', '餐', '外卖', '早餐', '午餐', '晚餐', '面', '火锅', '烧烤', '便利店', '小吃', '水果'], order: 1, type: 'expense' },
+  { name: '交通', icon: '🚌', keywords: ['地铁', '公交', '打车', '滴滴', '出租', '高铁', '机票', '加油', '停车', '单车'], order: 2, type: 'expense' },
+  { name: '购物', icon: '🛒', keywords: ['超市', '购物', '淘宝', '京东', '拼多多', '衣服', '鞋', '商场', '菜', '买'], order: 3, type: 'expense' },
+  { name: '娱乐', icon: '🎬', keywords: ['电影', '游戏', '视频', '会员', '门票', '唱歌', '演出'], order: 4, type: 'expense' },
+  { name: '居住', icon: '🏠', keywords: ['房租', '水电', '燃气', '物业', '宽带'], order: 5, type: 'expense' },
+  { name: '医疗', icon: '💊', keywords: ['药', '医院', '挂号', '体检'], order: 6, type: 'expense' },
+  { name: '其他', icon: '📦', keywords: [], order: 7, type: 'expense' },
+];
+
+/* 默认收入分类
+ * 注意字段的含义：type 表示"属于记账那套还是顺手记那套"（这里都是记账套），
+ * kind 才是收支（income / expense）。这样记账分类和顺手记分类的分法不受影响。 */
+const DEFAULT_INCOME_CATEGORIES = [
+  { name: '工资', icon: '💰', keywords: ['工资', '薪水', '月薪', '发薪', '薪资', '奖金'], order: 101, type: 'expense', kind: 'income' },
+  { name: '红包', icon: '🧧', keywords: ['红包', '压岁钱', '礼金', '份子钱'], order: 102, type: 'expense', kind: 'income' },
+  { name: '其他收入', icon: '📥', keywords: ['报销', '退款', '返现', '利息', '分红', '外快'], order: 103, type: 'expense', kind: 'income' },
+];
+
+// 顺手记默认分类的识别关键词（界面上不展示，输入时自动认分类用）
+const NOTE_DEFAULT_KEYWORDS = {
+  提醒: ['提醒', '记得', '别忘', '闹钟', '待办', '要做'],
+  密码: ['密码', '账号', '口令', '验证码', 'wifi', 'WiFi', '账户'],
+};
+
+// 顺手记默认分类
+const DEFAULT_NOTE_CATEGORIES = [
+  { name: '提醒', icon: '⏰', keywords: [...NOTE_DEFAULT_KEYWORDS['提醒']], order: 1, type: 'note' },
+  { name: '密码', icon: '🔑', keywords: [...NOTE_DEFAULT_KEYWORDS['密码']], order: 2, type: 'note', passwordForm: true },
+  { name: '其他', icon: '💡', keywords: [], order: 3, type: 'note' },
+  // 清单：不是新体系，而是"点它就进清单编辑"的一个入口。
+  // 注意——**一条记录是不是清单，看它有没有 items 字段，不看分类名**
+  // （分类名可以改；「提醒」就是按名字认的，改名即失效，那个坑别再踩一遍）
+  { name: '清单', icon: '📋', keywords: [], order: 4, type: 'note' },
+];
+
+// 「提醒」分类是按名字认的：分类改名后就不再触发提醒（已知限制）
+const REMIND_CAT_NAME = '提醒';
+// 「清单」入口用同一个做法：点它直接进清单编辑（形态仍由 items 决定）
+const CHECKLIST_CAT_NAME = '清单';
+const PASSWORD_CAT_NAME = '密码';
+const NOTE_SEEDED_KEY = 'miaojia-note-checklist-seeded';
+
+// UNKNOWN_CAT 定义在 js/core.js，这里用的是上面解构出来的那一份（保持同一个对象引用）
+
+/* 编辑分类时给出的常用图标
+ * ----------------------------------------------------------------
+ * 老版本是一坨 56 个平铺，光是吃喝就占了 8 个，剩下不少是「💡🔥🌟🎯📌」这种
+ * 语义说不清的杂项，找图标全靠滑。现在改成：**按用途分组的标签页 + 一个网格**。
+ *
+ * 为什么用标签页而不是把 11 组竖着堆起来：
+ * 手机弹窗里竖着堆，光 11 个组标题就要占掉约 370px，比可视区还高，
+ * 加上图标一共要滚四屏多才能到底。横着一排标签点一下就切换，最多两行图标，
+ * 不用滚。这也是 iOS / 各家输入法表情面板的通用做法。
+ *
+ * 选用的都是 Emoji 版本较老、iOS / Android 都不会缺字形的那些。
+ * 找不到合适的就用手输 emoji，那个入口一直都在。
+ *
+ * v60：分组从 11 组收敛到 5 组。用户反馈"没必要分那么细，吃喝这类一个代表图标就够"，
+ * 所以每组只留常用代表，不再铺满所有生活场景；细分场景靠下面的"按名称推荐"。 */
+const ICON_GROUPS = [
+  { name: '生活', icons: ['🍜', '🍚', '☕', '🧋', '🛒', '🏠', '💡', '🧾', '💊', '🏥', '👕', '💄'] },
+  { name: '出行', icons: ['🚌', '🚇', '🚕', '🚗', '⛽', '🅿️', '🚲', '✈️', '🧳', '🏨'] },
+  { name: '工作', icons: ['💼', '💻', '📝', '📚', '🎓', '✏️', '⏰', '📌', '✅', '📅', '🎯', '🔔'] },
+  { name: '休闲', icons: ['🎬', '🎮', '🎵', '🎫', '⚽', '📷', '🎁', '🧧', '🎂', '❤️', '👪', '🐱'] },
+  { name: '账务', icons: ['🔑', '🔒', '💳', '🏦', '💰', '📈', '💵', '📦', '🧩', '🌟', '🎨'] },
+];
+
+/* 按分类名称推荐图标：命中任一关键词就把这一组的图标排到最上面。
+   关键词按用户真实的起名习惯写（母婴、待产、奶粉、尿布……都要能命中）。 */
+const ICON_SUGGESTIONS = [
+  { keys: ['母婴', '宝宝', '婴儿', '奶粉', '尿布', '育儿', '孕', '待产', '产后', '产检', '孩子'], icons: ['🍼', '👶', '🧸', '🛁', '🚼', '🧷'] },
+  { keys: ['餐饮', '吃饭', '早餐', '午餐', '晚餐', '外卖', '美食', '餐厅', '饭', '食堂'], icons: ['🍜', '🍚', '🥡', '🍽️', '🥢'] },
+  { keys: ['咖啡', '奶茶', '饮料', '茶'], icons: ['☕', '🧋', '🥤', '🍵'] },
+  { keys: ['水果', '零食', '蛋糕', '甜品', '面包'], icons: ['🍎', '🍰', '🍪', '🍞'] },
+  { keys: ['交通', '出行', '地铁', '公交', '打车', '加油', '停车', '单车'], icons: ['🚌', '🚇', '🚕', '🚗', '⛽', '🚲'] },
+  { keys: ['旅行', '旅游', '机票', '酒店', '度假'], icons: ['✈️', '🧳', '🏨', '🗺️'] },
+  { keys: ['购物', '超市', '淘宝', '衣服', '鞋', '化妆品', '护肤'], icons: ['🛒', '🛍️', '👕', '👟', '💄'] },
+  { keys: ['房租', '居住', '水电', '物业', '家居', '家'], icons: ['🏠', '💡', '🔧', '🧾'] },
+  { keys: ['医疗', '健康', '医院', '药', '看病', '体检'], icons: ['💊', '🏥', '🩺', '🦷'] },
+  { keys: ['运动', '健身', '跑步', '瑜伽', '球'], icons: ['🏃', '🏋️', '🧘', '⚽'] },
+  { keys: ['娱乐', '电影', '游戏', '音乐', '演出', '门票'], icons: ['🎬', '🎮', '🎵', '🎫'] },
+  { keys: ['礼物', '红包', '人情', '生日', '家庭', '宠物', '猫', '狗'], icons: ['🎁', '🧧', '🎂', '👪', '🐱', '🐶'] },
+  { keys: ['工资', '薪水', '奖金', '收入'], icons: ['💰', '💵', '🏦', '📈'] },
+  { keys: ['理财', '投资', '基金', '股票', '存款', '利息'], icons: ['📈', '💹', '🏦', '💰'] },
+  { keys: ['工作', '上班', '办公', '公司', '兼职'], icons: ['💼', '💻', '🏢'] },
+  { keys: ['学习', '书', '课程', '教育', '考试', '培训'], icons: ['📚', '🎓', '✏️', '📝'] },
+  { keys: ['提醒', '待办', '任务', '计划', '日程', '清单'], icons: ['⏰', '📌', '✅', '📅'] },
+  { keys: ['密码', '账号', '账户', '银行卡', '信用卡', '账单', '还款'], icons: ['🔑', '🔒', '💳', '🏦'] },
+  { keys: ['通讯', '话费', '流量', '网络', '宽带'], icons: ['📱', '📶', '💬'] },
+  { keys: ['宠物', '猫', '狗'], icons: ['🐱', '🐶', '🐾'] },
+  { keys: ['其他', '杂'], icons: ['📦', '🧩', '🌟'] },
+];
+
+// 当前选中的图标分组（只记在内存里，不落盘）
+let activeIconGroup = 0;
+
+// 当前图标落在哪一组，找不到就用第一组
+function groupIndexOfIcon(icon) {
+  const i = ICON_GROUPS.findIndex((g) => g.icons.indexOf(icon) >= 0);
+  return i < 0 ? 0 : i;
+}
+
+// 运行时分类数据（从数据库加载）
+let CATEGORIES = [];
+
+// 按类型取分类：'expense' 记账 / 'note' 顺手记
+function catsOfType(type) {
+  return CATEGORIES.filter((c) => (c.type || 'expense') === type);
+}
+
+// 记账那套里，再按收支分：'expense' 支出 / 'income' 收入
+function catsOfKind(kind) {
+  return Core.catsOfKind(CATEGORIES, kind);
+}
+
+/* v62：二级分类。
+   顶级分类（parent 为空）参与标签 / 筛选 / 统计；二级分类只挂在父分类下面，
+   记录仍然存父分类名，额外存一个 subcategory。 */
+function topCatsOfType(type) {
+  return catsOfType(type).filter((c) => !c.parent);
+}
+function topCatsOfKind(kind) {
+  return catsOfKind(kind).filter((c) => !c.parent);
+}
+function subcatsOf(parentName, type) {
+  return CATEGORIES.filter((c) => (c.parent || '') === parentName
+    && (!type || (c.type || 'expense') === type))
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function isPasswordCategory(catOrName) {
+  const cat = typeof catOrName === 'string'
+    ? CATEGORIES.find((c) => c.name === catOrName && (c.type || 'expense') === 'note')
+    : catOrName;
+  return !!cat && (cat.passwordForm === true || cat.name === PASSWORD_CAT_NAME);
+}
+
+// 密码分类可能被改名，但 passwordForm 会跟着分类保留；按标记找，别只认默认名称。
+function passwordCategory() {
+  const cats = topCatsOfType('note');
+  return cats.find((c) => c.passwordForm === true)
+    || cats.find((c) => c.name === PASSWORD_CAT_NAME)
+    || null;
+}
+
+/* 用户选择「仅保存」后，记住这一组父分类 + 备注，不再反复打扰。
+ * 只是界面偏好，不进入 IndexedDB。 */
+const AUTO_SUBCAT_DISMISSED_KEY = 'miaojia-auto-subcat-dismissed-v1';
+
+function autoSubcatToken(cat, name) {
+  return JSON.stringify([
+    cat.type || 'expense',
+    cat.kind || 'expense',
+    cat.name,
+    name,
+  ]);
+}
+
+function readAutoSubcatDismissed() {
+  const storage = safeStorage();
+  if (!storage) return [];
+  try {
+    const parsed = JSON.parse(storage.getItem(AUTO_SUBCAT_DISMISSED_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function isAutoSubcatDismissed(cat, name) {
+  return readAutoSubcatDismissed().includes(autoSubcatToken(cat, name));
+}
+
+function rememberAutoSubcatDismissed(cat, name) {
+  const storage = safeStorage();
+  if (!storage) return;
+  const token = autoSubcatToken(cat, name);
+  const next = readAutoSubcatDismissed().filter((v) => v !== token);
+  next.push(token);
+  try {
+    storage.setItem(AUTO_SUBCAT_DISMISSED_KEY, JSON.stringify(next.slice(-200)));
+  } catch (e) { /* 隐私模式存不了就算了 */ }
+}
+
+// 从数据库加载分类；首次使用、或老数据缺 type 字段时自动补齐
+async function loadCategories() {
+  try {
+    let cats = await dbGetAll('categories');
+    // 空库 = 首次使用；有分类但没有 type = 老数据升级；
+    // 支出那套或顺手记那套缺失也要补（比如升级过程中只先写进了收入分类）
+    if (needsCategorySeed(cats)) {
+      await dbSetupCategories();
+      // 重新读一次，才能拿到数据库分配的 id（否则本次会话里编辑/删除是失效的）
+      cats = await dbGetAll('categories');
+    }
+    // 补默认收入分类：**不走 DB 版本升级**（那条路太脆），靠一个本机标记只补一次。
+    // 用户之后把收入分类全删了，标记还在，就不会又冒出来。
+    if (prefs.getValue(INCOME_SEEDED_KEY, '') !== '1') {
+      await dbSeedIncomeCategories();
+      prefs.setValue(INCOME_SEEDED_KEY, '1');
+      cats = await dbGetAll('categories');
+    }
+    // 补「清单」分类：**只补一次**（本机标记），不动 DB 版本。
+    // 用户自己删掉之后不会再冒出来；如果他已经有个叫「清单」的分类，就跳过，不重复塞。
+    if (prefs.getValue(NOTE_SEEDED_KEY, '') !== '1') {
+      if (!cats.some((c) => c.type === 'note' && c.name === '清单')) {
+        await saveCategory({ name: '清单', icon: '📋', keywords: [], order: 4, type: 'note' });
+      }
+      prefs.setValue(NOTE_SEEDED_KEY, '1');
+      cats = await dbGetAll('categories');
+    }
+    // 老版本的顺手记分类没有关键词，补一次（关键词不在界面上展示，用户也不会自己去清空）
+    if (cats.some((c) => c.type === 'note' && (c.keywords || []).length === 0 && NOTE_DEFAULT_KEYWORDS[c.name])) {
+      await dbSeedNoteKeywords();
+      cats = await dbGetAll('categories');
+    }
+    // 先按类型分组、再按 order，方便调试时一眼看清两套分类
+    CATEGORIES = cats.slice().sort((a, b) => {
+      const ta = a.type || 'expense';
+      const tb = b.type || 'expense';
+      if (ta !== tb) return ta === 'expense' ? -1 : 1;
+      return (a.order || 0) - (b.order || 0);
+    });
+  } catch (e) {
+    console.error('加载分类失败', e);
+    CATEGORIES = [...DEFAULT_EXPENSE_CATEGORIES, ...DEFAULT_NOTE_CATEGORIES, ...DEFAULT_INCOME_CATEGORIES].map((c) => ({ ...c }));
+  }
+  return CATEGORIES;
+}
+
+// 需不需要补默认分类。注意**故意不检查"有没有收入分类"**——
+// 用户如果把收入分类全删了，那是他的选择，不能每次进来又给他加回来
+const INCOME_SEEDED_KEY = 'seeded-income-v1';
+
+// 补默认收入分类（普通事务，不是版本升级；重名的不补）
+function dbSeedIncomeCategories() {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction('categories', 'readwrite');
+    const store = t.objectStore('categories');
+    const allReq = store.getAll();
+    allReq.onsuccess = () => {
+      const list = allReq.result || [];
+      if (list.some((c) => c.kind === 'income')) return;
+      const taken = new Set(list.map((c) => c.name));
+      DEFAULT_INCOME_CATEGORIES.filter((c) => !taken.has(c.name)).forEach((c) => store.add({ ...c }));
+    };
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+
+function needsCategorySeed(cats) {
+  if (!cats.length) return true;
+  if (cats.some((c) => !c.type)) return true;
+  const isExpense = (c) => (c.type || 'expense') === 'expense' && (c.kind || 'expense') === 'expense';
+  if (!cats.some(isExpense)) return true;
+  if (!cats.some((c) => c.type === 'note')) return true;
+  return false;
+}
+
+// 保存分类到数据库，返回这条分类的 id
+async function saveCategory(cat) {
+  let id = cat.id;
+  if (id) {
+    await dbPut('categories', cat);
+  } else {
+    id = await dbAdd('categories', cat);
+  }
+  await loadCategories();
+  return id;
+}
+
+// 删除分类
+async function deleteCategory(id) {
+  await dbDelete('categories', id);
+  await loadCategories();
+}
+
+/* 新增分类默认排在「其他 / 其他收入」之前（用户要求）。
+   插进去之后把这一组重新编号成 1..n，避免小数 order 越积越乱。 */
+async function placeCategoryBeforeOther(id, type, kind) {
+  const siblings = (type === 'note' ? topCatsOfType('note') : topCatsOfKind(kind))
+    .slice()
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  const at = siblings.findIndex((c) => c.id === id);
+  if (at < 0) return;
+  const me = siblings.splice(at, 1)[0];
+  const otherIdx = siblings.findIndex((c) => c.name === '其他' || c.name === '其他收入');
+  if (otherIdx >= 0) siblings.splice(otherIdx, 0, me);
+  else siblings.push(me);
+  for (let i = 0; i < siblings.length; i++) {
+    const c = siblings[i];
+    const order = i + 1;
+    if ((c.order || 0) !== order) await saveCategory({ ...c, order });
+  }
+}
+
+/* ---------- 3. 自动学习（需要读写数据库，所以留在这一层） ---------- */
+// 用户手动把某句话归到某个记账分类后，把这句备注记成该分类的关键词，
+// 下次输入同样的词就自动认出来。关键词只在底层，界面上不展示。
+// 真学了就返回 { category, keyword }，没学返回 null —— 撤销时用返回值精确回退
+async function learnCategoryKeyword(remark, categoryName, autoCategoryName, type = 'expense') {
+  if (!remark || !categoryName) return null;
+  if (categoryName === UNKNOWN_CAT.name) return null;   // 「待分类」不学
+  if (categoryName === autoCategoryName) return null;   // 系统本来就认对了，不用学
+
+  const key = remark.replace(/[\s,，。.、!！?？;；:：/]/g, '');
+  if (!key || key.length > 8) return null;              // 一整句太长，不适合当关键词
+
+  const cat = topCatsOfType(type).find((c) => c.name === categoryName);
+  if (!cat) return null;
+
+  const keywords = cat.keywords || [];
+  if (keywords.includes(key)) return null;              // 早就学过了
+
+  await saveCategory({ ...cat, keywords: [...keywords, key] });
+  return { category: cat.name, keyword: key, type };
+}
+
+// 撤销时把这次学到的关键词也撤掉
+async function unlearnKeyword(learned) {
+  if (!learned) return;
+  const cat = topCatsOfType(learned.type || 'expense').find((c) => c.name === learned.category);
+  if (!cat) return;
+  await saveCategory({ ...cat, keywords: (cat.keywords || []).filter((k) => k !== learned.keyword) });
+}
+
+/* ---------- 4. IndexedDB（本地存储：records 账目 / notes 顺手记 / pending 老数据 / categories 分类） ---------- */
+// pending 是旧版「待分类」用的表。概念取消了，表留着不动——
+// 删表要升版本，而版本升级事务一旦卡住就是"页面全空"，代价太大。启动时会把里面的条目并进 records。
+const DB_NAME = 'xiaoke-miaojia';
+const STORES = ['records', 'notes', 'pending', 'categories'];
+
+/* 打开数据库。
+ *
+ * 这里**故意不写死版本号**，因为踩过一个大坑：
+ * 只要请求的版本号比现有库高，浏览器就要走一次"版本升级事务"。这个事务很脆——
+ * 被别的连接占着会一直 blocked，中途出任何差错就整个回滚，而 openDB 既不会成功
+ * 也不会失败，就一直挂着。结果就是 db 是 null、应用卡在启动那一步、页面上什么
+ * 都不显示，看起来跟"数据全丢了"一模一样。
+ *
+ * 所以改成：先按现有版本打开（不触发任何升级）；只有真的缺表时才升一次版本去建表。
+ * 新增字段（比如 kind）一律按"读的时候缺省当什么"来兼容，不再依赖版本升级去回填。
+ */
+let db = null;
+let dbPromise = null;      // 打开数据库的 promise，渲染等它，不要直接读 db
+const bootSteps = [];      // 启动过程记一笔，出错时一起显示，一眼看出卡在哪一步
+
+function bootStep(s) {
+  bootSteps.push(s);
+}
+bootStep('脚本已加载');
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  if (typeof indexedDB === 'undefined' || !indexedDB || !indexedDB.open) {
+    throw new Error('这个浏览器没有可用的本地存储（IndexedDB）。'
+      + (location.protocol === 'file:'
+        ? '用 file:// 打开时有些浏览器会禁用它，改用本地服务器打开试试：'
+          + '在终端跑 python3 -m http.server 8080，然后访问 http://localhost:8080'
+        : ''));
+  }
+  dbPromise = new Promise((resolve, reject) => {
+    const createStores = (d) => {
+      STORES.forEach((name) => {
+        if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: 'id', autoIncrement: true });
+      });
+    };
+    // 超时保护：open 万一既不成功也不失败，至少能报出来，而不是无声无息
+    const timer = setTimeout(() => {
+      bootStep('打开数据库超时');
+      reject(new Error('打开本地数据库超时（10 秒没反应）——浏览器这一层卡住了，不是数据没了。'
+        + '先彻底关掉这个浏览器窗口（不是刷新），再重新打开 index.html。'
+        + '还不行就打开同目录的 diag.html，它会告诉你是浏览器禁用了本地存储、还是这个库被卡住了。'));
+    }, 10000);
+    const done = (fn) => (arg) => { clearTimeout(timer); fn(arg); };
+
+    // 第一步：不传版本号。库已存在就按现有版本打开，不触发升级；不存在就新建。
+    bootStep('开始打开数据库');
+    const req = indexedDB.open(DB_NAME);
+    req.onupgradeneeded = (e) => { bootStep('升级事务开始（建表）'); createStores(e.target.result); };
+    req.onblocked = () => { bootStep('被其它连接挡住了'); };
+    req.onsuccess = done(() => {
+      const d = req.result;
+      bootStep('已打开，版本 v' + d.version);
+      const missing = STORES.filter((name) => !d.objectStoreNames.contains(name));
+      if (!missing.length) { db = d; resolve(db); return; }
+
+      // 第二步：极老的库缺表，才升一次版本去补（只建表，不碰数据）
+      bootStep('缺表：' + missing.join('/') + '，升版本补');
+      const nextVersion = (d.version || 1) + 1;
+      if (d.close) d.close();
+      const up = indexedDB.open(DB_NAME, nextVersion);
+      up.onupgradeneeded = (e) => createStores(e.target.result);
+      up.onsuccess = done(() => { db = up.result; bootStep('建表完成'); resolve(db); });
+      up.onerror = done(() => reject(up.error || new Error('建表失败')));
+      up.onblocked = done(() => reject(new Error('数据库被其它标签页占着，请关掉其它打开本应用的页面再刷新')));
+    });
+    req.onerror = done(() => reject(req.error || new Error('打不开本地数据库')));
+  });
+  return dbPromise;
+}
+
+/* 所有读写都走这里：数据库还没打开就**等它**，而不是直接报错。
+ * 之前是"没打开就抛异常"，结果用户早点一下明细就炸一个看不懂的错。 */
+function withDb(fn) {
+  const run = (d) => fn(d);
+  if (db) return Promise.resolve().then(() => run(db));
+  if (dbPromise) return dbPromise.then(run);
+  return Promise.reject(new Error('本地数据库还没开始打开'));
+}
+
+function dbAdd(store, obj) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(store, 'readwrite');
+    const req = t.objectStore(store).add(obj);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+}
+function dbGetAll(store) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(store, 'readonly');
+    const req = t.objectStore(store).getAll();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+}
+function dbDelete(store, id) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(store, 'readwrite');
+    const req = t.objectStore(store).delete(id);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  }));
+}
+function dbPut(store, obj) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(store, 'readwrite');
+    const req = t.objectStore(store).put(obj);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  }));
+}
+function dbClear(store) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(store, 'readwrite');
+    const req = t.objectStore(store).clear();
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+// 分类初始化 / 升级：读和写放在同一个事务里
+// 1) 空库：写入记账 + 顺手记两套默认分类
+// 2) 老数据：把没有 type 的分类标成记账类，并补上顺手记默认分类
+// 多标签页同时打开时事务是串行的，不会重复写入
+function dbSetupCategories() {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction('categories', 'readwrite');
+    const store = t.objectStore('categories');
+    const allReq = store.getAll();
+    allReq.onsuccess = () => {
+      const cats = allReq.result || [];
+      // 老数据：补 type
+      cats.filter((c) => !c.type).forEach((c) => store.put({ ...c, type: 'expense' }));
+      const has = (fn) => cats.some(fn);
+      // 各补各的：缺哪一套补哪一套，已经有的不动
+      if (!has((c) => (c.type || 'expense') === 'expense' && (c.kind || 'expense') === 'expense')) {
+        DEFAULT_EXPENSE_CATEGORIES.forEach((cat) => store.add({ ...cat, kind: 'expense' }));
+      }
+      // 还没有顺手记分类时补上默认的
+      if (!has((c) => c.type === 'note')) {
+        DEFAULT_NOTE_CATEGORIES.forEach((cat) => store.add({ ...cat }));
+      }
+      // 还没有收入分类时补上默认的三个（只在第一次需要补分类时做，
+      // 用户之后把收入分类全删了不会又冒出来）
+      if (!has((c) => c.kind === 'income')) {
+        const taken = new Set(cats.map((c) => c.name));
+        DEFAULT_INCOME_CATEGORIES.filter((c) => !taken.has(c.name)).forEach((cat) => store.add({ ...cat }));
+      }
+    };
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+
+// 给老数据里的顺手记默认分类补上识别关键词
+function dbSeedNoteKeywords() {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction('categories', 'readwrite');
+    const store = t.objectStore('categories');
+    const allReq = store.getAll();
+    allReq.onsuccess = () => {
+      (allReq.result || []).forEach((c) => {
+        const defaults = NOTE_DEFAULT_KEYWORDS[c.name];
+        if (c.type === 'note' && defaults && (c.keywords || []).length === 0) {
+          store.put({ ...c, keywords: [...defaults] });
+        }
+      });
+    };
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+
+/* ---------- 5. 页面状态 ---------- */
+/* 明细页看哪一类，分两种来源（这段必须放在 state 之前，state 初始化就要用它）：
+ *  1. 用户手动点过类型按钮 → 一直用他点的（存起来），直到他再记一笔新的
+ *  2. 没手动点过 → 跟着"最近一条记录"走：刚记完一笔账，切到明细就是「记账」；
+ *     刚记完一条顺手记，切过去就是「顺手记」。这就是默认值的来源。
+ */
+const DETAIL_TYPES = ['expense', 'income', 'notes'];
+
+function isManualDetailType() {
+  return DETAIL_TYPES.indexOf(prefs.getValue('detail-type', '')) >= 0;
+}
+
+// 上次手动选的类型；没选过就先给「记账」占位，进明细页时会按数据重算
+function initialDetailType() {
+  const v = prefs.getValue('detail-type', '');
+  return DETAIL_TYPES.indexOf(v) >= 0 ? v : 'expense';
+}
+
+const state = {
+  selectedCat: null, // 记账卡当前选中的分类
+  selectedSubcat: '', // 记录卡当前选中的二级分类（空 = 不选）
+  companionMood: 'idle', // 记录页小可猫当前表情
+  cardKind: null,     // 当前展开的卡片是哪一类：'expense' | 'income' | 'note' | null
+  editingCatId: null, // 当前编辑的分类ID
+  editingCatType: null, // 当前编辑的分类属于哪一组（'expense' | 'note'）
+  editingCatParent: '', // 编辑/新增的是哪个父分类下的二级分类（空 = 顶级）
+  editingRecordId: null,       // 当前编辑的记账条目ID
+  editingRecordCategory: null, // 编辑弹窗里选中的分类
+  editingRecordSubcat: '',     // 编辑弹窗里选中的二级分类
+  editingStore: null,          // 编辑中的条目在哪个表（现在只有 'records'）
+  editDate: 0,                 // 编辑已有条目时选中的自然日；保存时保留原记录时分秒
+  cardShape: null,
+  recordGroup: 'expense', // 记录页子 tab：'expense' | 'income' | 'notes'
+  amountExpr: '',       // 自绘键盘正在输入的金额表达式（如 32+18）
+  noteChecklist: false, // 顺手记卡是不是在【清单模式】
+  ckDraft: null,        // 清单模式里正在编辑的项目列表（保存时才写库）             // 当前卡片长什么样：'expense' | 'income' | 'note' | 'remind'
+  recordDate: 0,         // 新记录归属的自然日（0 = 尚未打开卡片）
+  editingNoteId: null,         // 当前编辑的顺手记ID
+  editingNoteCategory: null,   // 顺手记编辑弹窗里选中的分类
+  editingNoteSubcat: '',       // 顺手记编辑弹窗里选中的二级分类
+  editingPasswordId: null,     // 密码编辑弹窗里的记录 ID
+  // 明细页看哪一类：'expense' | 'income' | 'notes'
+  // （条目上的 kind:'bills' 是另一回事，表示它来自 records 表）
+  detailType: initialDetailType(),
+  detailTypeManual: isManualDetailType(), // 用户是否手动点过类型按钮
+  detailRange: loadFilterPref('detail'), // 'all' | 'week' | 'thisMonth' | 'lastMonth' | 'day'
+  detailDay: Number(prefs.getValue('detail-day', '')) || 0, // 选了「某一天」时，那天的 0 点时间戳
+  detailEndDay: Number(prefs.getValue('detail-end-day', '')) || 0,
+  detailCategory: prefs.getValue('detail-category', ''), // 空 = 全部分类
+  detailSearch: '', // 当前明细类型 / 分类内的本地搜索
+  // 统计页范围：每次进入统计页都重置为「今日」（用户明确要求）
+  statsRange: 'today',
+  statsDay: 0, // statsRange='day' 时选中的本地当天 0 点
+  statsEndDay: 0,
+  statsCatType: prefs.getValue('stats-cat-type', 'expense') === 'income' ? 'income' : 'expense',
+};
+
+let companionTimer = 0;
+
+// 老数据兼容：只存了 range='day' 却没存具体哪一天，就退回「全部」
+if (state.detailRange === 'day' && !state.detailDay) state.detailRange = 'all';
+if (state.detailRange === 'day' && !state.detailEndDay) state.detailEndDay = state.detailDay;
+if (state.detailRange !== 'day') {
+  state.detailDay = 0;
+  state.detailEndDay = 0;
+}
+
+// 最近一条记录属于哪一类（支出 / 收入 / 顺手记），都没有就默认支出
+function latestEntryType(bills, notes) {
+  let newest = { date: 0, kind: 'expense' };
+  bills.forEach((r) => { if ((r.date || 0) > newest.date) newest = { date: r.date || 0, kind: r.kind }; });
+  const newestNote = notes.reduce((m, n) => Math.max(m, n.date || 0), 0);
+  if (newestNote > newest.date) return 'notes';
+  return newest.kind === 'income' ? 'income' : 'expense';
+}
+
+// 刚记完一笔就把"手动选择"放开，让明细页跟着这条新记录走
+function releaseDetailType() {
+  state.detailTypeManual = false;
+  prefs.setValue('detail-type', '');
+}
+
+/* ---------- 6. 记录页：点分类标签 → 卡片 ----------
+ * 只有一条路：**点下面的分类标签，上面的卡片展开，填内容，保存。**
+ *
+ * 之前是两条路（点标签 / 打字），代价是用户要记住"打字时金额放最后"这条隐形规则，
+ * 而且两个入口互相抢注意力——新用户看不懂基本都栽在这儿。
+ * 现在只剩一条路，不需要任何解释。
+ */
+// 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
+// 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
+const BUILD_VERSION = 'v118';
+
+const cardBox = $('#decision-card');
+let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
+// 点卡片外面的遮罩 = 取消（和"再点一次标签"等价）
+cardBox.addEventListener('click', (e) => {
+  if (e.target.closest('#record-date-open')) {
+    openRecordDateSheet();
+    return;
+  }
+  if (e.target === cardBox) closeCard();
+});
+const autoSubcatSheet = $('#auto-subcat-sheet');
+let autoSubcatPending = null;
+
+function settleAutoSubcategory(action) {
+  if (!autoSubcatPending) return;
+  const pending = autoSubcatPending;
+  autoSubcatPending = null;
+  autoSubcatSheet.classList.add('hidden');
+  if (action === 'skip') rememberAutoSubcatDismissed(pending.cat, pending.name);
+  pending.resolve(action);
+}
+
+function askAutoSubcategory(cat, name) {
+  dismissKeyboard();
+  if (autoSubcatPending) settleAutoSubcategory('cancel');
+  return new Promise((resolve) => {
+    autoSubcatPending = { cat, name, resolve };
+    $('#auto-subcat-parent').textContent = `${cat.icon || ''} ${cat.name}`.trim();
+    $('#auto-subcat-name').textContent = name;
+    autoSubcatSheet.classList.remove('hidden');
+  });
+}
+
+autoSubcatSheet.addEventListener('click', (e) => {
+  if (e.target === autoSubcatSheet) settleAutoSubcategory('cancel');
+});
+$('#auto-subcat-skip').addEventListener('click', () => settleAutoSubcategory('skip'));
+$('#auto-subcat-create').addEventListener('click', () => settleAutoSubcategory('create'));
+
+const RECORD_GROUP_KINDS = ['expense', 'income', 'note'];
+const RECORD_GROUP_ORDER = ['expense', 'income', 'notes'];
+const RECORD_CAROUSEL_GAP = 12;
+let fitTimer = 0; // 「保存按钮被键盘盖住」那次补偿滚动的定时器（见 ensureSaveButtonVisible）
+
+/* 把卡片"摆"到被点的那一组下面 —— 用 flex 的 order，**绝对不要去 appendChild 搬节点**。
+   为什么：卡片里装着**正在聚焦的输入框**。用 appendChild 把卡片挪到另一个组时，
+   浏览器会让那个输入框失焦 → 键盘收一下再弹起来 → iOS 跟着滚两次，
+   真机上看到的就是"页面先上顶、再下落"（第 9.14 轮用户给的复现步骤：
+   先点「居住」再点「工资」，跨组时最明显）。
+   用 order 只是改变渲染顺序，节点原地不动，输入框一直保持聚焦，键盘纹丝不动。
+   `.tag-rows` 本来就是 flex column，order 正好能用。 */
+function placeCardAfter(kind) {
+  const idx = RECORD_GROUP_KINDS.indexOf(kind);
+  RECORD_GROUP_KINDS.forEach((k, i) => {
+    const box = $('#tag-row-' + k);
+    const group = box && box.parentNode;
+    if (group && group.style) group.style.order = String(i * 10);
+  });
+  if (cardBox && cardBox.style) cardBox.style.order = String((idx < 0 ? 0 : idx) * 10 + 5);
+}
+
+// 关卡片，回到"只有标签"的状态
+function closeCard() {
+  if (autoSubcatPending) settleAutoSubcategory('cancel');
+  dismissKeyboard(); // 存完 / 取消后把键盘收掉，别让它继续占着半屏
+  document.body.classList.remove('card-sheet-open');
+  cardBox.innerHTML = '';
+  cardBox.classList.remove('no-anim');
+  state.cardKind = null;
+  state.cardShape = null;
+  state.selectedCat = null;
+  syncTagChips();
+  // 还原页面滚动位置（弹层开着时 iOS 可能因为聚焦输入框滚动下面的页面）
+  try {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function'
+        && Math.abs((window.scrollY || 0) - pageScrollBeforeCard) > 1) {
+      window.scrollTo(0, pageScrollBeforeCard);
+    }
+  } catch (err) { /* 忽略 */ }
+}
+
+/* 卡片结构没变（同一组、同一种卡）时，不重建 DOM，只把内容清空。
+   为什么值得单独写一段：重建 DOM 会把正在聚焦的输入框整个换掉 → 键盘收一下再弹起来 →
+   页面跟着上下抖。复用之后，输入框始终是同一个，换分类时页面纹丝不动。 */
+function clearCardFields(shape) {
+  if (shape === 'note' || shape === 'remind') {
+    const t = $('#note-text');
+    if (t) t.value = '';
+    const title = $('#note-title');
+    if (title) title.value = '';
+    if (shape === 'remind') setRemindValue(0);
+    return;
+  }
+  if (shape === 'password') {
+    const name = $('#password-name');
+    const value = $('#password-value');
+    if (name) name.value = '';
+    if (value) {
+      value.value = '';
+      value.type = 'password';
+    }
+    const toggle = $('#password-toggle');
+    if (toggle) toggle.textContent = '显示';
+    return;
+  }
+  const a = $('#exp-amount');
+  const r = $('#exp-remark');
+  if (a) a.value = '';
+  if (r) r.value = '';
+  syncAmountWidth(a);
+}
+
+/* ★ 记录页不主动滚动页面（第 9.22 轮定稿）★
+   用户实测反复确认：**我们滚一次 + iOS 滚一次 = 页面抖两下**，哪怕只点一个标签也会；
+   而"事后补一下"同样会制造第二下位移。所以这里只有两条策略：
+
+     1. **滚动全交给 iOS**：聚焦输入框后，系统会自己把它带进键盘上方的视野
+        （**千万不要加 `focus({ preventScroll: true })`**——那会把系统这一步也拦掉，
+         输入框直接被键盘压住，用户没法输入）
+     2. **用 CSS 把输入框上方压矮**（约 105px）：iOS 在输入框上方只留约 110px，
+        只要「大分类标题 + 分类标签」塞得下，它自己滚完就是我们要的构图
+
+   要动这块之前，先读 `AGENTS.md` 里「点完分类之后，屏幕上应该看到什么」那一节，
+   那里记着 9.6 → 9.22 踩过的全部坑。 */
+function focusCardField() {
+  // 记账卡用的是自绘键盘，**不聚焦任何输入框**（聚焦就会把系统键盘唤起来，两层键盘打架）。
+  // 顺手记卡在手机 / 平板上也**不自动抢焦点**：否则卡片还没升起，系统键盘就跟着弹出，
+  // iOS 的键盘工具栏会和输入卡叠在一起。用户点正文框时再由系统正常弹键盘。
+  // 桌面端保留自动聚焦，减少鼠标操作；用 preventScroll 避免页面被额外滚动。
+  if (state.cardKind !== 'note') return;
+  if (isTouchDevice()) return;
+  const el = state.noteChecklist ? $('#note-title') : $('#note-text');
+  if (!el) return;
+  try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
+  const keep = pageScrollBeforeCard;
+  const restore = () => {
+    try { if (Math.abs((window.scrollY || 0) - keep) > 1) window.scrollTo(0, keep); } catch (err) { /* 忽略 */ }
+  };
+  restore();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore);
+  setTimeout(restore, 320);   // 键盘动画结束后再确认一次
+}
+
+/** 只要时分（按天分组时用：日期已经在分组标题里了） */
+function hhmm(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/* ---------- 清单（顺手记的一种形态）----------
+ * 数据：note.items = [{ text, done }]。有它就是清单，没有就是普通一句话。
+ * **不加字段版本号**：老数据读的时候"没有 items 就是普通记录"，天然兼容。
+ * 硬边界：清单只是"被反复编辑的一条记录"，不做截止日期 / 优先级 / 重复任务 / 协作。 */
+function renderCardChecklist() {
+  const box = $('#ck-items');
+  if (!box || !state.ckDraft) return;
+  box.innerHTML = '';
+  state.ckDraft.forEach((it, i) => {
+    const row = document.createElement('div');
+    row.className = 'ck-row';
+    row.innerHTML = `<input type="checkbox" class="ck-box"${it.done ? ' checked' : ''}>
+      <input type="text" class="ck-text" placeholder="要做什么" value="${escapeHtml(it.text)}">
+      <button type="button" class="ck-del" aria-label="删除这一项">✕</button>`;
+    if (it.done) row.classList.add('done');
+    row.querySelector('.ck-box').addEventListener('change', (e) => {
+      it.done = e.target.checked;
+      row.classList.toggle('done', it.done);
+      updateCkProgress('#ck-progress-head', state.ckDraft);
+    });
+    row.querySelector('.ck-text').addEventListener('input', (e) => { it.text = e.target.value; });
+    row.querySelector('.ck-del').addEventListener('click', () => { state.ckDraft.splice(i, 1); renderCardChecklist(); });
+    box.appendChild(row);
+  });
+  updateCkProgress('#ck-progress-head', state.ckDraft);
+  // 「＋ 加一项」的监听**只在这里之外的 renderNoteCard 里绑一次**：
+  // 原来写在这里（每次重绘都绑）→ 点一下会叠加多个监听 → 一次加出好几条（真机 bug）。
+}
+
+// 清单进度：进度环 + 数字 + 顶部底色（0% 粉 → 100% 薄荷绿）一起联动
+function updateCkProgress(headSel, items) {
+  const head = $(headSel);
+  if (!head) return;
+  // 只统计有内容的项目：末尾那行空输入不参与进度
+  const list = (items || []).filter((x) => String(x.text || '').trim());
+  const total = list.length;
+  const done = list.filter((x) => x.done).length;
+  const p = total ? done / total : 0;
+  const C = 2 * Math.PI * 15;
+  head.style.setProperty('--ck-p', String(p));
+  const ring = head.querySelector('.ck-ring-fill');
+  if (ring) {
+    ring.style.strokeDasharray = String(C);
+    ring.style.strokeDashoffset = String(C * (1 - p));
+  }
+  const num = head.querySelector('.ck-ring-num');
+  if (num) num.textContent = `${done}/${total}`;
+  const sub = head.querySelector('.ck-progress-sub');
+  if (sub) sub.textContent = total ? (done === total ? '全部完成' : `还差 ${total - done} 项`) : '还没有项目';
+  head.classList.toggle('done', total > 0 && done === total);
+  const mascot = head.querySelector('.ck-mascot');
+  if (mascot) mascot.classList.toggle('hidden', !(total > 0 && done === total));
+}
+
+/** 金额显示：把表达式原样显示（32+18），空的时候显示 0 */
+function renderAmountView() {
+  const view = $('#amount-view');
+  if (view) view.textContent = state.amountExpr || '0';
+}
+
+/** 算表达式的值：只允许数字、小数点、加减号（**不用 eval**） */
+function evalAmountExpr(expr) {
+  if (!expr) return NaN;
+  const parts = expr.match(/[+-]?[^+-]+/g);
+  if (!parts) return NaN;
+  let sum = 0;
+  for (const p of parts) {
+    const n = parseFloat(p);
+    if (isNaN(n)) return NaN;
+    sum += n;
+  }
+  return sum;
+}
+
+/** 按「完成」：求值 → 写进 #exp-amount → 走原来的保存逻辑 */
+function commitAmountExpr() {
+  const expr = state.amountExpr;
+  const val = evalAmountExpr(expr);
+  if (isNaN(val)) { const v = $('#amount-view'); if (v) v.textContent = expr || '0'; return; }
+  const el = $('#exp-amount');
+  if (el) el.value = String(val);
+  // 用过多步运算（有 + 或 -）时，先告诉用户算出来是多少，否则"32+18 存成 50"会让人懵
+  // 把算式交给保存那条提示去显示（自己先弹会被保存时的"收起提示"覆盖掉，用户看不到）
+  state.amountExprNote = /[+-]/.test(expr.slice(1)) ? `${expr} = ${val}` : '';
+  submitExpenseCard();
+}
+
+// 支出卡和收入卡结构完全一样，只是标签和按钮文字不同 —— 就地改字，别重建
+function updateBillCardTexts(shape) {
+  const isIncome = shape === 'income';
+  const tag = cardBox.querySelector ? cardBox.querySelector('.cat-kind-tag') : null;
+  if (tag) {
+    tag.className = 'cat-kind-tag ' + (isIncome ? 'income' : 'expense');
+    tag.textContent = isIncome ? '收入' : '支出';
+  }
+}
+
+// 记录页子 tab：切到哪一组就只显示哪一组；顺手记/记账的模板差别也由此显式区分
+function syncRecordGroup() {
+  const g = state.recordGroup || 'expense';
+  // 明细页的类型值是 notes；记录页标签组的 data-kind 是 note（单数）——这里必须映射，
+  // 否则"顺手记"整组都匹配不上，标签会整组消失（真机 bug）
+  const boxKind = g === 'notes' ? 'note' : g;
+  document.querySelectorAll('#record-switch .type-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.group === g);
+  });
+  document.querySelectorAll('.record-box .tag-group').forEach((el) => {
+    const box = el.querySelector('.tag-row-box');
+    const kind = box && box.dataset.kind;
+    el.classList.toggle('active', kind === boxKind);
+  });
+  // 只保留在当前这次使用过程中；冷启动固定回到「支出」，不再把子 tab 写进本机偏好。
+}
+
+let subtabSwipeSuppress = false;
+
+$('#record-switch').addEventListener('click', (e) => {
+  if (subtabSwipeSuppress) {
+    e.preventDefault();
+    return;
+  }
+  const btn = e.target.closest('.type-btn');
+  if (!btn) return;
+  changeRecordGroup(btn.dataset.group, { animate: true });
+});
+
+let recordGroupAnimating = false;
+
+function recordGroupElement(group) {
+  const kind = group === 'notes' ? 'note' : group;
+  return [...document.querySelectorAll('.record-box .tag-group')].find((el) => {
+    const box = el.querySelector('.tag-row-box');
+    return box && box.dataset.kind === kind;
+  }) || null;
+}
+
+function recordCarouselElements() {
+  const viewport = $('.record-groups-viewport');
+  const track = $('.record-groups-track');
+  if (!viewport || !track) return null;
+  const groups = RECORD_GROUP_ORDER.map(recordGroupElement);
+  if (groups.some((el) => !el)) return null;
+  return { viewport, track, groups };
+}
+
+function recordCarouselStep(carousel) {
+  return carousel.viewport.clientWidth + RECORD_CAROUSEL_GAP;
+}
+
+function setRecordTabIndicator(indexFloat, animate) {
+  const indicator = $('.record-switch-indicator');
+  const buttons = [...document.querySelectorAll('#record-switch .type-btn')];
+  if (!indicator || buttons.length < 2) return;
+  const first = buttons[0];
+  const step = (buttons[buttons.length - 1].offsetLeft - first.offsetLeft) / (buttons.length - 1);
+  const index = Math.max(0, Math.min(buttons.length - 1, indexFloat));
+  indicator.style.transition = animate
+    ? 'transform 0.22s cubic-bezier(0.22, 0.72, 0.24, 1), width 0.16s ease'
+    : 'none';
+  indicator.style.width = `${first.offsetWidth}px`;
+  indicator.style.transform = `translate3d(${first.offsetLeft + index * step}px, 0, 0)`;
+}
+
+function setRecordCarouselOffset(px, animate) {
+  const carousel = recordCarouselElements();
+  if (!carousel) return;
+  carousel.track.style.transition = animate
+    ? 'transform 0.22s cubic-bezier(0.22, 0.72, 0.24, 1)'
+    : 'none';
+  carousel.track.style.transform = `translate3d(${px}px, 0, 0)`;
+}
+
+function syncRecordCarouselLayout(animate = false) {
+  const carousel = recordCarouselElements();
+  if (!carousel) return;
+  const idx = Math.max(0, RECORD_GROUP_ORDER.indexOf(state.recordGroup));
+  const width = carousel.viewport.clientWidth;
+  if (!width) return;
+  setRecordCarouselOffset(-idx * recordCarouselStep(carousel), animate);
+  const target = carousel.groups[idx];
+  carousel.viewport.style.transition = animate ? 'height 0.18s ease' : 'none';
+  carousel.viewport.style.height = `${target.getBoundingClientRect().height}px`;
+  setRecordTabIndicator(idx, animate);
+}
+
+function prepareRecordCarouselDrag(dx) {
+  const carousel = recordCarouselElements();
+  if (!carousel) return;
+  const idx = Math.max(0, RECORD_GROUP_ORDER.indexOf(state.recordGroup));
+  const neighborIdx = dx < 0 ? idx + 1 : idx - 1;
+  const currentH = carousel.groups[idx].getBoundingClientRect().height;
+  const neighborH = neighborIdx >= 0 && neighborIdx < carousel.groups.length
+    ? carousel.groups[neighborIdx].getBoundingClientRect().height
+    : 0;
+  carousel.track.style.transition = 'none';
+  carousel.viewport.style.transition = 'height 0.1s ease';
+  carousel.viewport.style.height = `${Math.max(currentH, neighborH)}px`;
+}
+
+function moveRecordCarousel(dx) {
+  const carousel = recordCarouselElements();
+  if (!carousel) return;
+  const idx = Math.max(0, RECORD_GROUP_ORDER.indexOf(state.recordGroup));
+  let move = dx;
+  if ((idx === 0 && dx > 0) || (idx === carousel.groups.length - 1 && dx < 0)) {
+    move = dx * 0.28;
+  }
+  const step = recordCarouselStep(carousel);
+  setRecordCarouselOffset(-idx * step + move, false);
+  setRecordTabIndicator(idx - move / step, false);
+}
+
+function settleRecordCarousel() {
+  syncRecordCarouselLayout(true);
+}
+
+// 点顶部子 tab 或松手吸附都走这里。真实轨道直接滑到目标页。
+function changeRecordGroup(nextGroup, { animate = false } = {}) {
+  if (!RECORD_GROUP_ORDER.includes(nextGroup) || nextGroup === state.recordGroup) return;
+  if (recordGroupAnimating) return;
+  const reduceMotion = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (state.cardKind) closeCard();
+  state.recordGroup = nextGroup;
+  syncRecordGroup();
+  if (!animate || reduceMotion) {
+    syncRecordCarouselLayout(false);
+    return;
+  }
+  recordGroupAnimating = true;
+  syncRecordCarouselLayout(true);
+  setTimeout(() => {
+    recordGroupAnimating = false;
+  }, 230);
+}
+
+function pageSwipeSurfaces(pageId) {
+  if (pageId === 'page-record') {
+    const group = recordGroupElement(state.recordGroup);
+    return group ? [group] : [];
+  }
+  if (pageId === 'page-detail') return detailSwipeSurfaces();
+  if (pageId === 'page-stats') return statsSwipeSurfaces();
+  return [];
+}
+
+function activePageSwipeConfig() {
+  if (document.querySelector('.modal:not(.hidden), .sheet:not(.hidden)')) return null;
+  const page = document.querySelector('.page.active');
+  if (!page) return null;
+  if (page.id === 'page-record') {
+    if (state.cardKind || recordGroupAnimating) return null;
+    return { pageId: page.id, tagAware: true, carousel: true };
+  }
+  if (page.id === 'page-detail') return { pageId: page.id, tagAware: false };
+  if (page.id === 'page-stats') return { pageId: page.id, tagAware: false };
+  return null;
+}
+
+function performPageSwipe(pageId, direction) {
+  if (pageId === 'page-record') {
+    const idx = RECORD_GROUP_ORDER.indexOf(state.recordGroup);
+    const nextIdx = idx + direction;
+    if (nextIdx >= 0 && nextIdx < RECORD_GROUP_ORDER.length) {
+      changeRecordGroup(RECORD_GROUP_ORDER[nextIdx], { animate: true });
+    }
+    return;
+  }
+  if (pageId === 'page-detail') {
+    const idx = DETAIL_TYPE_ORDER.indexOf(state.detailType);
+    const nextIdx = idx + direction;
+    if (nextIdx >= 0 && nextIdx < DETAIL_TYPE_ORDER.length) {
+      changeDetailType(DETAIL_TYPE_ORDER[nextIdx], { animate: true, direction });
+    }
+    return;
+  }
+  if (pageId === 'page-stats') {
+    const idx = STATS_RANGE_ORDER.indexOf(state.statsRange);
+    const nextIdx = idx + direction;
+    if (nextIdx >= 0 && nextIdx < STATS_RANGE_ORDER.length) {
+      changeStatsRange(STATS_RANGE_ORDER[nextIdx], { animate: true, direction });
+    }
+  }
+}
+
+// 横向滑动切换子 tab。手机以 Touch Events 为主，避免 Pointer Events 被系统滚动吞掉。
+// 记录页从标签开始的快速横滑也能切换；长按 400ms 后进入标签拖动时，手势让给排序。
+function setupSubtabSwipe() {
+  let gesture = null;
+
+  const resetVisual = (g) => {
+    if (!g) return;
+    g.els.forEach((el) => {
+      el.style.transition = 'transform 120ms ease';
+      el.style.transform = '';
+      setTimeout(() => { el.style.transition = ''; }, 140);
+    });
+  };
+
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    const config = activePageSwipeConfig();
+    if (!config) return;
+    if (e.target.closest('input, textarea, select')) return;
+    const touch = e.touches[0];
+    gesture = {
+      ...config,
+      startedAt: performance.now(),
+      startX: touch.clientX,
+      startY: touch.clientY,
+      dx: 0,
+      axis: '',
+      carouselStarted: false,
+      els: config.carousel ? [] : pageSwipeSurfaces(config.pageId),
+    };
+  }, { passive: true, capture: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!gesture) return;
+    if (gesture.tagAware && tagDrag) { gesture = null; return; }
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - gesture.startX;
+    const dy = touch.clientY - gesture.startY;
+    if (!gesture.axis) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      gesture.axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+      if (gesture.axis === 'y') { gesture = null; return; }
+    }
+    if (gesture.axis !== 'x') return;
+    e.preventDefault();
+    gesture.dx = dx;
+    if (gesture.carousel) {
+      if (!gesture.carouselStarted) {
+        gesture.carouselStarted = true;
+        prepareRecordCarouselDrag(dx);
+      }
+      moveRecordCarousel(dx);
+    } else {
+      const feedback = Math.max(-28, Math.min(28, dx * 0.2));
+      gesture.els.forEach((el) => {
+        el.style.transition = 'none';
+        el.style.transform = `translateX(${feedback}px)`;
+      });
+    }
+  }, { passive: false, capture: true });
+
+  const finish = () => {
+    if (!gesture) return;
+    const current = gesture;
+    gesture = null;
+    resetVisual(current);
+    if (current.axis !== 'x') return;
+    const duration = Math.max(1, performance.now() - current.startedAt);
+    const speed = Math.abs(current.dx) / duration;
+    if (current.carousel) {
+      const viewport = $('.record-groups-viewport');
+      const width = viewport ? viewport.clientWidth : 390;
+      const threshold = Math.max(42, Math.min(72, width * 0.18));
+      const distance = Math.abs(current.dx);
+      const shouldMove = distance >= threshold || (distance >= 40 && speed >= 0.5);
+      const idx = RECORD_GROUP_ORDER.indexOf(state.recordGroup);
+      const nextIdx = idx + (current.dx < 0 ? 1 : -1);
+      if (Math.abs(current.dx) > 10) {
+        subtabSwipeSuppress = true;
+        setTimeout(() => { subtabSwipeSuppress = false; }, 80);
+      }
+      if (shouldMove && nextIdx >= 0 && nextIdx < RECORD_GROUP_ORDER.length) {
+        changeRecordGroup(RECORD_GROUP_ORDER[nextIdx], { animate: true });
+      } else {
+        settleRecordCarousel();
+      }
+      return;
+    }
+    if (Math.abs(current.dx) < 56) return;
+    subtabSwipeSuppress = true;
+    setTimeout(() => { subtabSwipeSuppress = false; }, 80);
+    performPageSwipe(current.pageId, current.dx < 0 ? 1 : -1);
+  };
+
+  document.addEventListener('touchend', finish, { capture: true });
+  document.addEventListener('touchcancel', finish, { capture: true });
+}
+
+setupSubtabSwipe();
+
+window.addEventListener('resize', () => {
+  requestAnimationFrame(() => syncRecordCarouselLayout(false));
+});
+
+// 横滑切换后吃掉紧随其后的点击；否则从底部导航或某个按钮上起手时，
+// 浏览器可能在 touchend 后又补发一次 click，覆盖刚完成的切换。
+document.addEventListener('click', (e) => {
+  if (!subtabSwipeSuppress) return;
+  if (!e.target.closest('#page-record, #page-detail, #page-stats, .tab-bar')) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
+// 点标签：展开对应类型的卡片，分类已经选好
+function openCard(kind, catName) {
+  const list = kind === 'note' ? topCatsOfType('note') : topCatsOfType('expense');
+  const cat = list.find((c) => c.name === catName);
+  if (!cat) return;
+  // 同一组里换分类（餐饮 → 交通）：位置不用动，也不该再播一次入场动画，
+  // 否则每点一下整个界面都"抖"一下（用户反馈的"很不稳定"）。
+  const sameGroup = state.cardKind === kind;
+  const shape = kind === 'note'
+    ? (catName === REMIND_CAT_NAME ? 'remind' : (isPasswordCategory(cat) ? 'password' : 'note'))
+    : kind;
+  const prev = state.cardShape;
+  const isBill = shape === 'expense' || shape === 'income';
+  const prevIsBill = prev === 'expense' || prev === 'income';
+  /* 结构一样就复用现有输入框，只清空内容 —— **不要重建 DOM**：
+     重建会让正在聚焦的输入框失焦 → 键盘收一下再弹 → iOS 跟着滚两次（"先上顶再下落"）。
+     支出卡和收入卡结构相同（只是文字不同），也算"一样"，就地改字即可。 */
+  const reuse = !!prev && (isBill ? prevIsBill : prev === shape);
+  if (!prev) resetRecordDate();
+  // 卡片本来就开着（换分类）→ 不播入场动画：只有"从没卡片到有卡片"才该滑进来
+  cardBox.classList.toggle('no-anim', !!prev);
+  state.cardKind = kind;
+  state.selectedCat = catName;
+  state.selectedSubcat = '';
+  // 记录卡是底部弹层：打开期间藏掉固定底栏，否则没有键盘时「保存」会被导航压住。
+  // 底栏本身就是 position: fixed，隐藏它不会改变页面高度，也不会触发重排。
+  document.body.classList.add('card-sheet-open');
+  // 开弹层前记下页面位置，关的时候还原 —— 这样"选分类"绝对不会让下面的页面动
+  if (!state.cardKind) pageScrollBeforeCard = (typeof window !== 'undefined' && window.scrollY) || 0;
+  // 点「清单」分类 → 卡片直接是清单编辑器；点别的顺手记分类 → 普通记录
+  state.noteChecklist = (kind === 'note' && catName === CHECKLIST_CAT_NAME);
+  if (state.noteChecklist && (!state.ckDraft || !state.ckDraft.length)) state.ckDraft = [{ text: '', done: false }];
+  // 卡片排到"被点的那一组"下面（标题 → 标签 → 卡片）。
+  // 先点分类、再填金额，输入框就该紧跟在刚点的那个分类下面；用 order 排，
+  // 不搬 DOM 节点——搬的话正在聚焦的输入框会失焦，键盘闪一下，页面就抖两下。
+  if (reuse) {
+    if (isBill) updateBillCardTexts(shape);
+    clearCardFields(shape);
+  } else {
+    if (kind === 'note') renderNoteCard(cat);
+    else renderExpenseCard(cat, kind);
+  }
+  renderCardSubcats(cat);
+  syncRecordDateRow();
+  state.cardShape = shape;
+  syncTagChips();
+  /* **应用不主动滚动页面**（第 9.22 轮定稿）：自己滚一次 + iOS 为了露出输入框再滚一次
+     = 用户看到"抖两下"，哪怕只点一个标签也会；"事后补一下"同样会制造第二下位移。
+     所以滚动全交给 iOS，我们只负责把输入框上方压矮（见 CSS），让它的构图正好是
+     「大分类标题 → 分类标签 → 输入卡」。详见 focusCardField 上面的说明。 */
+  focusCardField();
+  // 唯一的例外：保存按钮被键盘盖住时，键盘停稳后补一次把它露出来（见 ensureSaveButtonVisible）
+}
+
+/* 卡片第一行：字段标题 + 右边一个小字标出"这是哪一大类"（支出 / 收入 / 顺手记）。
+   为什么大类要跟着卡片走：手机上键盘一弹起来，iOS 只挪可视视口、不一定真的滚动页面，
+   这时候 `position: sticky` 的标题**不会吸顶**（真机上验证过，桌面上看不出来）。
+   所以大类必须在"看得见的东西"上——卡片一定看得见，因为它包着正在输入的框。 */
+function cardHeadRowHtml(label, kind, kindText) {
+  return `<div class="card-head-row">
+      <span class="field-label">${label}</span>
+      <span class="cat-kind-tag ${kind}">${kindText}</span>
+    </div>`;
+}
+
+// 新记录的日期：默认今天，允许在保存前改成过去日期。
+function resetRecordDate() {
+  state.recordDate = dayKey(Date.now());
+}
+
+function recordDateLabel(ts) {
+  const key = ts || dayKey(Date.now());
+  return fmtDayLabel(key);
+}
+
+function recordDateRowHtml() {
+  return `<button type="button" id="record-date-open" class="record-date-row">
+      <span>记录日期</span>
+      <span class="record-date-value"><b id="record-date-label">${escapeHtml(recordDateLabel(state.recordDate))}</b><i>›</i></span>
+    </button>`;
+}
+
+function syncRecordDateRow() {
+  const label = $('#record-date-label');
+  if (label) label.textContent = recordDateLabel(state.recordDate);
+}
+
+function syncEditDateRows() {
+  ['edit-record-date-label', 'edit-note-date-label', 'edit-password-date-label'].forEach((id) => {
+    const label = document.getElementById(id);
+    if (label) label.textContent = recordDateLabel(state.editDate);
+  });
+}
+
+function editedDateForSave(originalTs) {
+  const base = Number(originalTs) || Date.now();
+  return Core.combineDayAndTime(state.editDate || dayKey(base), base);
+}
+
+function recordDateForSave() {
+  return Core.combineDayAndTime(state.recordDate || dayKey(Date.now()), Date.now());
+}
+
+// 金额框的宽度跟着内容长度走：「元」才会紧贴数字。
+// （原来固定 60% 宽，打一个「0」的时候单位飘在屏幕中间）
+function syncAmountWidth(el) {
+  if (!el) return;
+  const n = Math.max(1, String(el.value || '').length);
+  el.style.width = `calc(${n}ch + 0.6em)`;
+}
+
+// 提醒时间：写进那个原生控件（它默认就在卡片上，用户想直接挑时间也行）
+function setRemindValue(ts) {
+  const input = $('#note-remind');
+  if (input) input.value = ts ? toLocalInput(ts) : '';
+  syncRemindRow();
+}
+
+// 卡片上那一行：没选时提示"点这里选时间"，选了就显示成人话
+function syncRemindRow() {
+  const btn = $('#remind-open');
+  if (!btn) return;
+  const ts = fromLocalInput($('#note-remind').value);
+  btn.textContent = ts ? Core.fmtRemind(ts) : '点这里选时间';
+  btn.classList.toggle('set', !!ts);
+}
+
+// <input type="datetime-local"> 要的是本地时间的 "YYYY-MM-DDTHH:mm"
+function toLocalInput(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function fromLocalInput(v) {
+  if (!v) return 0;
+  const t = new Date(v).getTime();
+  return isNaN(t) ? 0 : t;
+}
+
+// 顺手记的备注：新数据存在 remark，老数据是 tags 数组
+function noteRemarkText(n) {
+  if (n.remark != null) return n.remark;
+  return (n.tags || []).join('、');
+}
+
+function noteTitle(n) {
+  const title = String(n.title || '').trim();
+  if (title) return title;
+  return String(n.text || '');
+}
+
+function noteBodyText(n) {
+  if (!n.title) return '';
+  const body = String(n.text || '');
+  if (body === '清单' && Array.isArray(n.items) && n.items.length) return '';
+  if (body === REMIND_CAT_NAME && n.category === REMIND_CAT_NAME) return '';
+  return body;
+}
+
+// 顺手记默认选哪个分类：优先「其他」，没有就取第一个
+function defaultNoteCategoryName() {
+  const list = topCatsOfType('note');
+  const other = list.find((c) => c.name === '其他');
+  return (other || list[0] || { name: '' }).name;
+}
+
+/* —— 记账卡：金额 + 备注 ——
+ * 分类 chips 去掉了：分类是刚才点标签时选的，不需要再问一遍；
+ * 想换分类就点另一个标签。连分类名也不写了——上面的标签已经高亮。 */
+function renderExpenseCard(cat, kind) {
+  const isIncome = kind === 'income';
+  /* 记账卡**没有卡片头那一行**：原来上面是「金额」+「支出/收入」两行头，
+     去掉后类别标挪到金额行右侧。
+     为什么值得去掉：iOS 把聚焦的输入框往屏幕上方对齐时，上面只留大约 110px。
+     「大分类标题 + 两行分类标签」就要 90 多 px，再压一行卡片头就必然把标题顶出去。
+     少这一行，两行标签的「支出」组也放得下（用户真机反馈的关键一条）。 */
+  cardBox.innerHTML = `
+    <div class="card">
+      <div class="card-head-row">
+        <span class="card-cat">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
+        <span class="cat-kind-tag ${isIncome ? 'income' : 'expense'}">${isIncome ? '收入' : '支出'}</span>
+      </div>
+      <div class="subcat-block hidden" id="card-subcats">
+        <div class="subcat-label">二级分类 <em>可选</em></div>
+        <div class="subcat-chips" id="card-subcat-chips"></div>
+      </div>
+      ${recordDateRowHtml()}
+      <div class="amount-row">
+        <span id="amount-view" class="amount-view">0</span>
+        <span class="amount-unit">元</span>
+      </div>
+      <!-- 真正的值存这里；提交逻辑（submitExpenseCard）完全不用改 -->
+      <input id="exp-amount" type="hidden" value="">
+      <!-- 自绘数字键盘：不调系统键盘，键大、还能直接做加减（合并两笔用） -->
+      <div class="keypad" id="keypad">
+        <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+        <button type="button" data-k="+" class="kp-fn">+</button>
+        <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+        <button type="button" data-k="-" class="kp-fn">−</button>
+        <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+        <button type="button" data-k="clear" class="kp-fn">C</button>
+        <button type="button" data-k=".">.</button><button type="button" data-k="0">0</button>
+        <button type="button" data-k="back2" class="kp-fn">⌫</button>
+        <button type="button" id="exp-done" class="kp-ok">完成</button>
+      </div>
+      <div class="field-label">备注</div>
+      <input id="exp-remark" class="text-input" placeholder="点击记录" enterkeyhint="done">
+      <button type="button" id="exp-remark-save" class="btn-primary remark-save">完成</button>
+    </div>`;
+  // 自绘键盘：把按键拼成一个表达式，按「完成」才算值（支持 32+18 合并两笔）
+  state.amountExpr = '';
+  renderAmountView();
+  $('#keypad').addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn || !btn.dataset.k) return; // 「完成」自己单独绑了提交，别让它混进表达式
+    const k = btn.dataset.k;
+    if (k === 'done') { commitAmountExpr(); return; }
+    if (k === 'back' || k === 'back2') { state.amountExpr = state.amountExpr.slice(0, -1); renderAmountView(); return; }
+    if (k === 'clear') { state.amountExpr = ''; renderAmountView(); return; }
+    // 小数点：当前这一段已经有小数点了就不再加
+    if (k === '.') {
+      const seg = state.amountExpr.split(/[+-]/).pop();
+      if (seg.indexOf('.') >= 0) return;
+    }
+    // 加减号：开头不能是运算符，也不能连着两个
+    if ((k === '+' || k === '-') && (!state.amountExpr || /[+-]$/.test(state.amountExpr))) return;
+    state.amountExpr += k;
+    renderAmountView();
+  });
+
+  // 点「备注」要调系统键盘 → 自绘键盘先收起：两层键盘叠在一起既乱、又会把金额顶出屏幕
+  const remarkEl = $('#exp-remark');
+  if (remarkEl) {
+    const card = remarkEl.closest('.card');
+    remarkEl.addEventListener('focus', () => {
+      const kp = $('#keypad');
+      if (kp) kp.classList.add('hidden');
+      if (card) card.classList.add('remark-focus');
+    });
+    remarkEl.addEventListener('blur', () => {
+      const kp = $('#keypad');
+      if (kp) kp.classList.remove('hidden');
+      if (card) card.classList.remove('remark-focus');
+    });
+    const remarkSave = $('#exp-remark-save');
+    if (remarkSave) {
+      // preventDefault 阻止输入框先 blur：否则按钮可能在 click 前先被隐藏
+      remarkSave.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        commitAmountExpr();
+      });
+      remarkSave.addEventListener('click', () => commitAmountExpr());
+    }
+  }
+
+  // 只做准备；聚焦由 openCard 统一做（见 focusCardField）
+  const el = $('#exp-amount');
+  if (el) {
+    syncAmountWidth(el);
+    el.addEventListener('input', () => syncAmountWidth(el));
+  }
+  $('#exp-done').addEventListener('click', commitAmountExpr);
+}
+
+/* —— 顺手记卡：记录框（提醒分类多一块时间选择） ——
+ * 字段标题统一叫「备注」、灰字统一是「点击记录」，不按分类做差异化。 */
+function renderNoteCard(cat) {
+  const isRemind = cat.name === REMIND_CAT_NAME;
+  const isPassword = isPasswordCategory(cat);
+  cardBox.innerHTML = `
+    <div class="card">
+      <div class="card-head-row${isPassword ? ' password-card-head' : ''}">
+        <span class="card-cat">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
+        ${isPassword ? '<button type="button" id="view-passwords" class="password-book-link">全部密码 ›</button>' : ''}
+      </div>
+      <div class="subcat-block hidden" id="card-subcats">
+        <div class="subcat-label">二级分类 <em>可选</em></div>
+        <div class="subcat-chips" id="card-subcat-chips"></div>
+      </div>
+      ${recordDateRowHtml()}
+      ${isPassword ? '' : `
+      <div class="field-label">标题（可选）</div>
+      <input id="note-title" class="text-input" placeholder="如：买药">`}
+      ${isPassword ? `
+      <div class="field-label">密码名称</div>
+      <input id="password-name" class="text-input" placeholder="如：微信" autocomplete="off">
+      <div class="field-label">实际密码</div>
+      <div class="secret-input-row">
+        <input id="password-value" class="text-input" type="password" placeholder="输入密码"
+          autocapitalize="none" autocomplete="new-password" spellcheck="false">
+        <button type="button" id="password-toggle" class="secret-toggle">显示</button>
+      </div>
+      <div class="password-security-note">仅保存在本机浏览器，未加密。</div>
+      ` : state.noteChecklist ? `
+      <input id="note-text" type="hidden" value="">` : `
+      <div class="field-label note-content-label" id="note-text-label">内容</div>
+      <input id="note-text" class="text-input" placeholder="点击记录">`}
+      ${isRemind ? `
+      <div class="field-label">提醒时间</div>
+      <input id="note-remind" type="hidden" value="">
+      <button type="button" id="remind-open" class="remind-row">点这里选时间</button>
+      <div class="remind-quick" id="note-remind-quick">
+        <button type="button" data-min="30">30 分钟后</button>
+        <button type="button" data-min="60">1 小时后</button>
+        <button type="button" data-tomorrow="9">明天 9:00</button>
+        <button type="button" data-clear="1">清除</button>
+      </div>` : ''}
+      ${state.noteChecklist ? `<div class="ck-block">
+        <div class="ck-progress-head" id="ck-progress-head">
+          <div class="ck-ring">
+            <svg viewBox="0 0 36 36" aria-hidden="true">
+              <circle class="ck-ring-bg" cx="18" cy="18" r="15"></circle>
+              <circle class="ck-ring-fill" cx="18" cy="18" r="15"></circle>
+            </svg>
+            <b class="ck-ring-num">0/0</b>
+          </div>
+          <div class="ck-progress-copy">
+            <div class="ck-progress-title">清单进度</div>
+            <div class="ck-progress-sub">还没有项目</div>
+          </div>
+          <img class="ck-mascot hidden" src="./icons/xiaoke-ip-cheer.png" alt=""
+            loading="lazy" decoding="async">
+        </div>
+        <div class="ck-items" id="ck-items"></div>
+        <button type="button" id="ck-add" class="ck-add">＋ 加一项</button>
+      </div>` : ''}
+      <button type="button" id="note-save" class="btn-primary">保存</button>
+    </div>`;
+  if (state.noteChecklist) {
+    renderCardChecklist();
+    // 这里只绑一次（renderNoteCard 每次开卡片才跑）——放上面那个函数里会随每次重绘叠加
+    const addBtn = $('#ck-add');
+    if (addBtn) {
+      addBtn.addEventListener('click', () => {
+        state.ckDraft.push({ text: '', done: false });
+        renderCardChecklist();
+        const inputs = $('#ck-items').querySelectorAll('.ck-text');
+        if (inputs[inputs.length - 1]) inputs[inputs.length - 1].focus();
+      });
+    }
+  }
+
+  if (isRemind) {
+    $('#note-remind-quick').addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.dataset.clear) { setRemindValue(0); return; }
+      const d = new Date();
+      if (btn.dataset.min) {
+        d.setTime(Date.now() + Number(btn.dataset.min) * 60000);
+      } else if (btn.dataset.tomorrow) {
+        d.setDate(d.getDate() + 1);
+        d.setHours(Number(btn.dataset.tomorrow), 0, 0, 0);
+      }
+      setRemindValue(d.getTime());
+    });
+    // 点时间框之前先把键盘收掉：系统的时间选择器和键盘同时挤在屏幕上时很乱
+    // （用 pointerdown：等 focus 完再收就晚了，选择器已经和键盘叠在一起了）
+    $('#remind-open').addEventListener('click', openRemindSheet);
+    syncRemindRow();
+  }
+
+  if (isPassword) {
+    bindSecretToggle('#password-value', '#password-toggle');
+    $('#view-passwords').addEventListener('click', openPasswordBook);
+  }
+  $('#note-save').addEventListener('click', submitNoteCard);
+}
+
+function bindSecretToggle(inputSel, buttonSel) {
+  const input = $(inputSel);
+  const button = $(buttonSel);
+  if (!input || !button) return;
+  button.addEventListener('click', () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.textContent = show ? '隐藏' : '显示';
+    input.focus({ preventScroll: true });
+  });
+}
+
+function openPasswordBook(categoryName = '') {
+  const cat = passwordCategory();
+  const targetCategory = categoryName || (cat ? cat.name : PASSWORD_CAT_NAME);
+  closeCard();
+  state.detailType = 'notes';
+  state.detailTypeManual = true;
+  state.detailRange = 'all';
+  state.detailDay = 0;
+  state.detailEndDay = 0;
+  state.detailCategory = targetCategory;
+  state.detailSearch = '';
+  prefs.setValue('detail-type', 'notes');
+  saveFilterPref('detail', 'all');
+  prefs.setValue('detail-day', '');
+  prefs.setValue('detail-end-day', '');
+  prefs.setValue('detail-category', targetCategory);
+  syncTypeButtons();
+  switchTab('page-detail');
+}
+
+/* ---------- 6.1 保存 ---------- */
+let cardSaving = false;
+let doneFeedbackPromise = null;
+
+// 完成按钮：收缩 → 画勾 → 粒子迸发。保存不等待动画，只是在关卡片前等它播完
+function playDoneFeedback(btn) {
+  if (!btn) return Promise.resolve();
+  const reduced = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  btn.classList.add('btn-done');
+  const check = document.createElement('span');
+  check.className = 'done-check';
+  check.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 7"/></svg>';
+  btn.appendChild(check);
+  if (!reduced) {
+    const colors = ['var(--brand-soft)', 'var(--mint-tint)', 'var(--chart-3)'];
+    for (let i = 0; i < 10; i++) {
+      const p = document.createElement('i');
+      p.className = 'done-particle';
+      const ang = (Math.PI * 2 * i) / 10 + Math.random() * 0.3;
+      const dist = 22 + Math.random() * 18;
+      p.style.setProperty('--dx', Math.cos(ang) * dist + 'px');
+      p.style.setProperty('--dy', Math.sin(ang) * dist + 'px');
+      p.style.background = colors[i % colors.length];
+      btn.appendChild(p);
+    }
+  }
+  doneFeedbackPromise = new Promise((resolve) => {
+    setTimeout(() => {
+      btn.classList.remove('btn-done');
+      btn.querySelectorAll('.done-check, .done-particle').forEach((el) => el.remove());
+      resolve();
+    }, reduced ? 90 : 360);
+  });
+  return doneFeedbackPromise;
+}
+
+async function waitDoneFeedback() {
+  if (!doneFeedbackPromise) return;
+  await doneFeedbackPromise;
+  doneFeedbackPromise = null;
+}
+
+/* 备注符合短名称条件时，在真正保存前询问是否新建二级分类。
+ * 返回 null = 用户关掉确认卡，不保存、留在原输入卡；
+ * 返回 '' = 不新建，正常保存；
+ * 返回名称 = 新建并归入。 */
+async function maybeOfferAutoSubcategory(cat, remark) {
+  if (!cat || state.selectedSubcat || !remark) return '';
+  const name = Core.subcategoryCandidate(remark, cat.name);
+  if (!name) return '';
+  if (subcatsOf(cat.name, cat.type || 'expense').some((child) => child.name === name)) return '';
+  if (isAutoSubcatDismissed(cat, name)) return '';
+
+  const action = await askAutoSubcategory(cat, name);
+  if (action === 'cancel') return null;
+  if (action === 'create') return name;
+  return '';
+}
+
+async function submitExpenseCard() {
+  if (cardSaving) return;
+  const amount = parseFloat($('#exp-amount').value);
+  const remark = $('#exp-remark').value.trim();
+  if (isNaN(amount) || amount < 0) { alert('金额好像不对，检查一下'); return; }
+  const cat = topCatsOfType('expense').find((c) => c.name === state.selectedCat);
+  const kind = cat && cat.kind === 'income' ? 'income' : 'expense';
+  cardSaving = true;
+  try {
+    const autoSubcategory = await maybeOfferAutoSubcategory(cat, remark);
+    if (autoSubcategory === null) return;
+    playDoneFeedback($('#exp-done'));
+    await saveExpenseEntry(amount, remark, state.selectedCat, kind, state.selectedSubcat, autoSubcategory);
+  } finally {
+    cardSaving = false;
+  }
+}
+
+async function submitNoteCard() {
+  if (cardSaving) return;
+  const cat = topCatsOfType('note').find((c) => c.name === state.selectedCat);
+  if (isPasswordCategory(cat)) {
+    const name = $('#password-name').value.trim();
+    const password = $('#password-value').value;
+    if (!name) { alert('请输入密码名称'); return; }
+    if (!password) { alert('请输入实际密码'); return; }
+    cardSaving = true;
+    try {
+      const existing = await findPasswordByName(name, state.selectedCat);
+      if (existing && !confirm(`已经有「${name}」这条密码，是否用这次输入覆盖原记录？`)) return;
+      playDoneFeedback($('#note-save'));
+      await savePasswordEntry(name, password, state.selectedCat, state.selectedSubcat, existing);
+    } finally {
+      cardSaving = false;
+    }
+    return;
+  }
+  const title = String(($('#note-title') || {}).value || '').trim();
+  const textEl = $('#note-text');
+  const text = textEl ? textEl.value.trim() : '';
+  const remindEl = $('#note-remind');
+  const remindAt = remindEl ? fromLocalInput(remindEl.value) : 0;
+  const catName = state.selectedCat || '';
+  const items = state.noteChecklist
+    ? (state.ckDraft || []).map((it) => ({ text: String(it.text || '').trim(), done: !!it.done })).filter((it) => it.text)
+    : null;
+  // 「提醒」不强制写字：只选个时间也行（用户明确提的）。
+  // 清单没有说明框，因此至少要有一个清单项目。
+  if (state.noteChecklist && !(items && items.length)) {
+    alert('清单里先加一项再保存');
+    return;
+  }
+  if (!state.noteChecklist && !text && !(catName === REMIND_CAT_NAME && remindAt)) {
+    alert('写点什么，或者选个提醒时间');
+    return;
+  }
+  cardSaving = true;
+  playDoneFeedback($('#note-save'));
+  try {
+    await saveNoteEntry(title, state.noteChecklist ? '清单'
+      : (text || (catName === REMIND_CAT_NAME ? REMIND_CAT_NAME : '')), catName, '', remindAt, items, state.selectedSubcat);
+  } finally {
+    cardSaving = false;
+  }
+}
+
+// 卡片里的输入框按回车 = 点保存（桌面上的顺手法；手机上键盘没有回车键，靠按钮）
+$('#decision-card').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey) return;
+  if (e.isComposing || e.keyCode === 229) return;
+  const id = e.target && e.target.id;
+  if (id !== 'exp-amount' && id !== 'exp-remark' && id !== 'note-title' && id !== 'note-text'
+    && id !== 'password-name' && id !== 'password-value') return;
+  e.preventDefault();
+  if (id.indexOf('exp-') === 0 || id === 'exp-amount') submitExpenseCard();
+  else submitNoteCard();
+});
+
+async function saveExpenseEntry(amount, remark, category, kind, subcategory, autoSubcategory) {
+  const k = kind === 'income' ? 'income' : 'expense';
+  const record = { amount, remark, category, kind: k, date: recordDateForSave() };
+  if (subcategory) record.subcategory = subcategory;
+  hideInfo();
+  hideUndo();
+  const id = await dbAdd('records', record);
+  let createdSubcategory = null;
+  let appliedAutoSubcategory = '';
+
+  if (autoSubcategory && !subcategory) {
+    try {
+      let child = subcatsOf(category, 'expense').find((c) => c.name === autoSubcategory);
+      if (!child) {
+        const parent = topCatsOfType('expense').find((c) => c.name === category);
+        const siblings = subcatsOf(category, 'expense');
+        const newCat = {
+          name: autoSubcategory,
+          icon: parent ? parent.icon : '',
+          keywords: [],
+          order: siblings.reduce((max, c) => Math.max(max, c.order || 0), 0) + 1,
+          type: 'expense',
+          kind: k,
+          parent: category,
+        };
+        const nextId = await saveCategory(newCat);
+        child = { ...newCat, id: nextId };
+        createdSubcategory = child;
+      }
+      await dbPut('records', { ...record, id, subcategory: autoSubcategory });
+      appliedAutoSubcategory = autoSubcategory;
+    } catch (e) {
+      console.error('自动子分类保存失败', e);
+      if (createdSubcategory) {
+        await deleteCategory(createdSubcategory.id);
+        createdSubcategory = null;
+        await renderCategories();
+      }
+      alert('这条记录已经保存，但子分类没有建立成功，可以稍后在「我的」里添加。');
+    }
+    if (createdSubcategory) await renderCategories();
+  }
+
+  const calcNote = state.amountExprNote || '';
+  state.amountExprNote = '';
+  showUndo((calcNote ? calcNote + ' · ' : '')
+    + (appliedAutoSubcategory ? `已记账 · 已添加「${appliedAutoSubcategory}」子分类`
+      : (k === 'income' ? '已记收入' : '已记账')), async () => {
+    await dbDelete('records', id);
+    if (createdSubcategory) await deleteCategory(createdSubcategory.id);
+    await renderCategories();
+    await renderDetail();
+  });
+  releaseDetailType();
+  reactCompanion();
+  await renderDetail();
+  await waitDoneFeedback();
+  closeCard(); // 回到标签列表，接着记下一笔
+}
+
+async function saveNoteEntry(title, text, category, remark, remindAt, items, subcategory) {
+  const note = { text, category: category || '', remark: remark || '', date: recordDateForSave() };
+  if (title) note.title = title;
+  if (subcategory) note.subcategory = subcategory;
+  if (remindAt) note.remindAt = remindAt;
+  if (items && items.length) note.items = items;
+  hideInfo();
+  hideUndo();
+  const id = await dbAdd('notes', note);
+  showUndo('已保存顺手记', async () => {
+    await dbDelete('notes', id);
+  });
+  releaseDetailType();
+  reactCompanion();
+  await renderDetail();
+  await waitDoneFeedback();
+  closeCard();
+}
+
+function normalizedPasswordName(value) {
+  return String(value || '').trim().toLocaleLowerCase();
+}
+
+async function findPasswordByName(name, category, exceptId = null) {
+  const wanted = normalizedPasswordName(name);
+  if (!wanted) return null;
+  const rows = await dbGetAll('notes');
+  return rows.find((n) => n.id !== exceptId
+    && (n.category || '') === (category || '')
+    && normalizedPasswordName(n.text) === wanted) || null;
+}
+
+async function savePasswordEntry(name, password, category, subcategory, existing) {
+  hideInfo();
+  hideUndo();
+  const before = existing ? { ...existing } : null;
+  const note = {
+    ...(existing || {}),
+    text: name,
+    category: category || '',
+    password,
+    date: recordDateForSave(),
+  };
+  delete note.items;
+  delete note.remindAt;
+  delete note.remindDone;
+  if (!existing && subcategory) note.subcategory = subcategory;
+
+  let id = existing ? existing.id : null;
+  if (existing) await dbPut('notes', note);
+  else id = await dbAdd('notes', note);
+
+  showUndo(existing ? '已更新密码' : '已保存密码', async () => {
+    if (existing) await dbPut('notes', before);
+    else await dbDelete('notes', id);
+    await renderDetail();
+  });
+  releaseDetailType();
+  reactCompanion();
+  await renderDetail();
+  await waitDoneFeedback();
+  closeCard();
+}
+
+/* ---------- 6.2 快捷分类标签：两行（记账 / 顺手记），点一下直接记，长按可拖动排序 ---------- */
+let tagDragSuppress = false; // 拖完紧接着的那次 click 要忽略，免得又存一笔
+
+function renderTagRows() {
+  // 三行：支出 / 收入 / 顺手记。原来收支挤在同一行、只靠颜色区分，
+  // 那两个颜色太接近根本看不出来，现在直接分行，颜色放在每行的左侧标签上。
+  const rows = [
+    ['#tag-row-expense', 'expense'],
+    ['#tag-row-income', 'income'],
+    ['#tag-row-note', 'note'],
+  ];
+  rows.forEach(([sel, kind]) => {
+    const box = $(sel);
+    if (!box) return;
+    box.innerHTML = '';
+    const list = kind === 'note' ? topCatsOfType('note') : topCatsOfKind(kind);
+    list.forEach((cat) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'tag-chip';
+      chip.dataset.id = cat.id;
+      chip.dataset.name = cat.name;
+      chip.dataset.kind = kind;
+      chip.innerHTML = `<span>${escapeHtml(cat.icon)}</span><span>${escapeHtml(cat.name)}</span>`;
+      box.appendChild(chip);
+    });
+  });
+  syncRecordGroup();
+  syncTagChips();
+  requestAnimationFrame(() => syncRecordCarouselLayout(false));
+}
+
+/* 高亮：只有"当前卡片选中的那个分类"是亮的。
+ * 之前要判断一堆"用户手动选过没有 / 输入框里有没有内容"，因为那时有两条路；
+ * 现在只有一条路，状态就一个：卡片开着没有、开的是哪个分类。 */
+function syncTagChips() {
+  document.querySelectorAll('.tag-row-box').forEach((box) => {
+    const kind = box.dataset.kind;
+    const active = state.cardKind === kind ? state.selectedCat : '';
+    box.querySelectorAll('.tag-chip').forEach((chip) => {
+      chip.classList.toggle('active', !!active && chip.dataset.name === active);
+    });
+  });
+}
+
+// 记录卡里的二级分类：只有父分类下有子分类时才出现，默认「不选」
+function renderCardSubcats(cat) {
+  const block = $('#card-subcats');
+  const box = $('#card-subcat-chips');
+  if (!block || !box) return;
+  const kids = subcatsOf(cat.name, cat.type || 'expense');
+  if (!kids.some((k) => k.name === state.selectedSubcat)) state.selectedSubcat = '';
+  block.classList.toggle('hidden', !kids.length);
+  box.innerHTML = '';
+  if (!kids.length) return;
+  const mk = (name, label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'subcat-chip';
+    b.dataset.sub = name;
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      state.selectedSubcat = name;
+      syncCardSubcats();
+    });
+    box.appendChild(b);
+  };
+  mk('', '不选');
+  kids.forEach((k) => mk(k.name, k.name));
+  syncCardSubcats();
+}
+
+function syncCardSubcats() {
+  document.querySelectorAll('#card-subcat-chips .subcat-chip').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.sub || '') === state.selectedSubcat);
+  });
+}
+
+document.querySelectorAll('.tag-row-box').forEach((box) => {
+  box.addEventListener('click', (e) => {
+    const chip = e.target.closest('.tag-chip');
+    if (!chip || tagDragSuppress || subtabSwipeSuppress) return;
+    const kind = chip.dataset.kind || box.dataset.kind;
+    // 再点一次已经选中的分类 = 取消（卡片上没有关闭按钮了，这样才退得出去）
+    if (state.cardKind === kind && state.selectedCat === chip.dataset.name) { closeCard(); return; }
+    openCard(kind, chip.dataset.name);
+  });
+  enableTagDrag(box, box.dataset.kind);
+});
+
+/* 长按 400ms 把标签"拎起来"拖：
+ *  - 手指下面跟的是一份浮动影子（position: fixed），跟手不滞后
+ *  - 原位留一个半透明的坑，其他标签用 FLIP 平滑让位
+ *  - 标签是换行排列的，所以"插到哪儿"先比行再比左右，不是只比 X
+ */
+let tagDrag = null;
+
+function enableTagDrag(box, kind) {
+  let pressTimer = null;
+  let armed = false;
+  let startX = 0;
+  let startY = 0;
+
+  box.addEventListener('pointerdown', (e) => {
+    const chip = e.target.closest('.tag-chip');
+    if (!chip) return;
+    clearTimeout(pressTimer);
+    armed = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    pressTimer = setTimeout(() => liftChip(box, chip, e.clientX, e.clientY, e.pointerId), 400);
+  });
+
+  box.addEventListener('pointermove', (e) => {
+    if (tagDrag && tagDrag.box === box) {
+      tagDrag.pointerX = e.clientX;
+      tagDrag.pointerY = e.clientY;
+      return;
+    }
+    if (!armed) return;
+    // 手指先动了 → 那是在横向滚动这一行，不是在长按
+    if (Math.abs(e.clientX - startX) > 8 || Math.abs(e.clientY - startY) > 8) {
+      clearTimeout(pressTimer);
+      armed = false;
+    }
+  });
+
+  // 拖动态下必须拦住浏览器自己的滚动；pointermove 拦不住，只有 touchmove 能拦
+  box.addEventListener('touchmove', (e) => {
+    if (tagDrag && tagDrag.box === box) e.preventDefault();
+  }, { passive: false });
+
+  const finish = async () => {
+    clearTimeout(pressTimer);
+    armed = false;
+    if (tagDrag && tagDrag.box === box) await dropChip();
+  };
+  box.addEventListener('pointerup', finish);
+  box.addEventListener('pointercancel', finish);
+}
+
+function liftChip(box, chip, x, y, pointerId) {
+  const r = chip.getBoundingClientRect();
+
+  // 跟着手指走的影子
+  const float = document.createElement('div');
+  float.className = 'tag-float';
+  float.style.left = `${r.left}px`;
+  float.style.top = `${r.top}px`;
+  float.style.width = `${r.width}px`;
+  const ghost = document.createElement('span');
+  ghost.className = 'tag-chip lifted';
+  ghost.innerHTML = chip.innerHTML;
+  float.appendChild(ghost);
+  document.body.appendChild(float);
+
+  chip.classList.add('dragging'); // 原位留个坑
+  box.classList.add('drag-mode');
+  if (box.setPointerCapture) {
+    try { box.setPointerCapture(pointerId); } catch (err) { /* 合成事件没有真实 pointerId */ }
+  }
+
+  tagDrag = {
+    box, chip, float,
+    originX: x, originY: y,
+    pointerX: x, pointerY: y,
+    raf: null,
+  };
+  moveFloat(x, y);
+  tagDrag.raf = requestAnimationFrame(tickDrag);
+
+  if (typeof navigator !== 'undefined' && navigator.vibrate) {
+    try { navigator.vibrate(8); } catch (err) { /* 不支持就算了 */ }
+  }
+}
+
+function moveFloat(x, y) {
+  const d = tagDrag;
+  if (!d) return;
+  d.float.style.transform = `translate(${x - d.originX}px, ${y - d.originY}px)`;
+}
+
+function tickDrag() {
+  const d = tagDrag;
+  if (!d) return;
+  // 拖到屏幕上下边缘时让页面跟着滚，分类多、超出一屏时也能拖到位
+  const vh = (typeof window !== 'undefined' && window.innerHeight) || 0;
+  if (vh && typeof window.scrollBy === 'function') {
+    const edge = 64;
+    const step = 12;
+    if (d.pointerY < edge) window.scrollBy(0, -step);
+    else if (d.pointerY > vh - edge) window.scrollBy(0, step);
+  }
+  placeChip();
+  d.raf = requestAnimationFrame(tickDrag);
+}
+
+// 按指针位置把"坑"挪到对应的槽位，其他标签用 FLIP 平滑让位
+function placeChip() {
+  const d = tagDrag;
+  if (!d) return;
+  const box = d.box;
+  const kids = Array.prototype.slice.call(box.children);
+  const others = kids.filter((c) => c !== d.chip);
+
+  // 想插到第几个"别的标签"前面：先比行（Y），同一行再比左右（X）
+  let insertAt = others.length;
+  for (let i = 0; i < others.length; i++) {
+    const r = others[i].getBoundingClientRect();
+    if (d.pointerY < r.top) { insertAt = i; break; }        // 指针在这行上面 → 插它前面
+    if (d.pointerY > r.bottom) continue;                     // 指针在这行下面 → 往后看
+    if (d.pointerX < r.left + r.width / 2) { insertAt = i; break; } // 同一行 → 比左右
+  }
+  // 现在它前面已经有几个别的标签
+  const chipIndex = kids.indexOf(d.chip);
+  let currentAt = 0;
+  for (let i = 0; i < chipIndex; i++) if (kids[i] !== d.chip) currentAt++;
+  if (insertAt === currentAt) return;
+
+  // FLIP：先记下旧位置，动完再补回来，看起来就是"滑过去"而不是"跳过去"
+  const before = others.map((c) => c.getBoundingClientRect());
+  box.insertBefore(d.chip, others[insertAt] || null);
+  others.forEach((c, i) => {
+    const now = c.getBoundingClientRect();
+    const dx = before[i].left - now.left;
+    const dy = before[i].top - now.top;
+    if (!dx && !dy) return;
+    c.style.transition = 'none';
+    c.style.transform = `translate(${dx}px, ${dy}px)`;
+    requestAnimationFrame(() => {
+      c.style.transition = 'transform 0.16s ease';
+      c.style.transform = '';
+    });
+  });
+}
+
+async function dropChip() {
+  const d = tagDrag;
+  if (!d) return;
+  tagDrag = null;
+  if (d.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(d.raf);
+  if (d.float.remove) d.float.remove();
+  d.chip.classList.remove('dragging');
+  d.box.classList.remove('drag-mode');
+  // 清掉 FLIP 留下的内联样式，别影响下一次
+  Array.prototype.forEach.call(d.box.children, (c) => {
+    c.style.transition = '';
+    c.style.transform = '';
+  });
+  tagDragSuppress = true;
+  setTimeout(() => { tagDragSuppress = false; }, 80);
+  await saveTagOrder(d.box);
+}
+
+// 拖完之后把新顺序写回分类的 order，分类管理页里的顺序会跟着变
+async function saveTagOrder(box) {
+  const ids = Array.prototype.map.call(box.querySelectorAll('.tag-chip'), (c) => Number(c.dataset.id));
+  let changed = false;
+  for (let i = 0; i < ids.length; i++) {
+    const cat = CATEGORIES.find((c) => c.id === ids[i]);
+    if (!cat || cat.order === i + 1) continue;
+    await dbPut('categories', { ...cat, order: i + 1 });
+    changed = true;
+  }
+  if (!changed) return;
+  await renderCategories(); // 里面会 loadCategories 并重画标签
+}
+
+/* ---------- 7. 撤销（3 秒内可反悔） ---------- */
+// 只保留"当前这一条"可撤销的动作，新动作开始时旧的作废
+let undoTimer = null;
+let pendingUndo = null;
+
+// opts.noUndo = 这次只是个提示，没有可撤销的东西，把「撤销」按钮藏起来
+function showUndo(text, undoAction, opts) {
+  $('#undo-text').textContent = text;
+  pendingUndo = undoAction;
+  $('#undo-btn').classList.toggle('hidden', !undoAction || !!(opts && opts.noUndo));
+  $('#undo-toast').classList.remove('hidden');
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(hideUndo, 3000);
+}
+
+function hideUndo() {
+  clearTimeout(undoTimer);
+  pendingUndo = null;
+  $('#undo-toast').classList.add('hidden');
+}
+
+// 按钮只绑一次；没有待撤销动作时点了什么也不做
+$('#undo-btn').addEventListener('click', async () => {
+  const action = pendingUndo;
+  hideUndo();
+  if (!action) return;
+  try {
+    await action();
+  } catch (e) {
+    console.error('撤销失败', e);
+    alert('撤销失败，请重试');
+  }
+});
+
+/* ---------- 8. 明细页渲染（支出 / 收入 / 顺手记 三段） ---------- */
+// 每条统一包一层：kind 说明它来自哪张表，data 是原始记录。
+// 注意 records / notes 两张表的 id 各自自增，一定会撞号，
+// 所以定位一条记录必须用 (kind, id) 这一对，只看 id 会编辑到别的表里去。
+let detailCache = [];
+
+// 排序 / 筛选 / 时间范围判断都搬到了 js/core.js（纯函数、可单测），这里只做转发。
+// 「某一天」是明细页自己的筛选：只比 dayKey，不用再去改 core 的 rangeWindow
+function inDetailTime(ts) {
+  if (state.detailRange === 'day') {
+    const key = dayKey(ts);
+    return key >= state.detailDay && key <= (state.detailEndDay || state.detailDay);
+  }
+  return inRange(ts, state.detailRange);
+}
+
+// 记录页页题状态：小可猫给一句状态，不单独占一张卡片
+function updateRecordCompanion(bills, notes) {
+  const title = $('#companion-title');
+  if (!title) return;
+  const today = dayKey(Date.now());
+  const count = (bills || []).filter((r) => dayKey(r.date) === today).length
+    + (notes || []).filter((n) => dayKey(n.date) === today).length;
+  title.textContent = count ? `今天记了 ${count} 笔` : '今天还没有记录';
+  const sub = $('#companion-sub');
+  if (sub) sub.textContent = count ? '小可猫帮你看着账本' : '先点一个分类试试';
+  const img = $('#companion-cat');
+  if (img) img.src = state.companionMood === 'happy'
+    ? './icons/xiaoke-ip-cheer.png'
+    : './icons/xiaoke-ip-idle.png';
+}
+
+function reactCompanion() {
+  state.companionMood = 'happy';
+  const img = $('#companion-cat');
+  if (img) {
+    img.src = './icons/xiaoke-ip-cheer.png';
+    img.classList.add('is-cheering');
+  }
+  clearTimeout(companionTimer);
+  companionTimer = setTimeout(() => {
+    state.companionMood = 'idle';
+    const el = $('#companion-cat');
+    if (el) {
+      el.src = './icons/xiaoke-ip-idle.png';
+      el.classList.remove('is-cheering');
+    }
+  }, 1400);
+}
+
+async function renderDetail() {
+  const [bills, notes] = await Promise.all([
+    dbGetAll('records'), dbGetAll('notes'),
+  ]);
+  updateMineCounts(bills.length, notes.length);
+  updateRecordCompanion(bills, notes);
+  const verEl = $('#mine-version');
+  if (verEl) verEl.textContent = BUILD_VERSION;
+
+  // 没手动选过类型时，跟着最近一条记录走
+  if (!state.detailTypeManual) state.detailType = latestEntryType(bills, notes);
+  syncTypeButtons();
+
+  const type = state.detailType;
+  const range = state.detailRange;
+
+  // 分类被删掉 / 改名后，旧的筛选值会失效 → 自动回到「全部分类」
+  if (state.detailCategory && !detailCatsForType().some((c) => c.name === state.detailCategory)) {
+    state.detailCategory = '';
+    state.detailSearch = '';
+    prefs.setValue('detail-category', '');
+  }
+
+  const isNote = type === 'notes';
+  syncDetailSearchBar(type);
+  const kind = isNote ? 'notes' : 'bills';
+  const wanted = type === 'income' ? 'income' : 'expense';
+  const baseRaw = (isNote ? notes : bills).filter((x) => inDetailTime(x.date)
+    // 支出 / 收入 各看各的（老数据没有 kind，一律当支出）
+    && (isNote || (x.kind === 'income' ? 'income' : 'expense') === wanted)
+    // 分类筛选：空 = 全部分类
+    && (!state.detailCategory || (x.category || '') === state.detailCategory));
+  const baseSorted = sortByMode(baseRaw, 'time', isNote ? 'note' : 'expense', (x) => x.category);
+  const searchText = String(state.detailSearch || '').trim();
+  const searchNeedle = searchText.toLocaleLowerCase();
+  const sortedRaw = searchNeedle
+    ? baseSorted.filter((item) => matchesDetailSearch(item, type, searchNeedle))
+    : baseSorted;
+  const entries = sortedRaw.map((x) => ({ kind, data: x }));
+
+  detailCache = entries;
+  syncDetailFilterLabel();
+  syncFilterSheet();
+
+  const box = $('#detail-list');
+  const empty = $('#detail-empty');
+  const pageIp = $('#detail-page-ip');
+  box.innerHTML = '';
+  box.classList.toggle('note-category-list', isNote && !!state.detailCategory);
+
+  if (!entries.length) {
+    if (pageIp) pageIp.classList.add('hidden');
+    if (searchNeedle && baseSorted.length) {
+      box.style.display = 'flex';
+      box.appendChild(detailSearchEmpty(searchText));
+      empty.classList.add('hidden');
+      empty.style.display = 'none';
+      return;
+    }
+    box.style.display = 'none';
+    empty.classList.remove('hidden');
+    empty.style.display = 'flex';
+    renderDetailEmpty(type, range, state.detailCategory);
+    return;
+  }
+  if (pageIp) pageIp.classList.remove('hidden');
+  box.style.display = 'flex';
+  empty.classList.add('hidden');
+  empty.style.display = 'none';
+
+  // 选中具体顺手记分类：直接铺紧凑列表，不出现日期或分类标题
+  if (isNote && state.detailCategory) {
+    entries.forEach((entry) => box.appendChild(entryRow(entry, true, true)));
+    return;
+  }
+
+  // 明细只按天分组；按分类看数据是统计页的职责
+  groupBy(entries, (e) => dayKey(e.data.date)).forEach((items) => {
+    box.appendChild(dayGroupBlock(items));
+  });
+}
+
+function matchesDetailSearch(item, type, needle) {
+  if (!needle) return true;
+  let parts;
+  if (type === 'notes') {
+    parts = isPasswordCategory(item.category)
+      ? [item.text]
+      : [
+        item.title,
+        item.text,
+        item.remark,
+        item.subcategory,
+        ...(Array.isArray(item.items) ? item.items.map((row) => row.text) : []),
+      ];
+  } else {
+    const amount = fmtAmount(item.amount);
+    parts = [
+      item.category,
+      item.subcategory,
+      item.remark,
+      amount,
+      String(item.amount),
+      `-${amount}`,
+      `-¥${amount}`,
+      `+¥${amount}`,
+    ];
+  }
+  return parts.join('\n').toLocaleLowerCase().includes(needle);
+}
+
+function syncDetailSearchBar(type) {
+  const shell = $('#detail-search-shell');
+  const bar = $('#detail-search-bar');
+  const input = $('#detail-search-input');
+  const clear = $('#detail-search-clear');
+  const page = $('#page-detail');
+  if (!shell || !bar || !input || !clear) return;
+  const show = ['expense', 'income', 'notes'].indexOf(type) >= 0;
+  shell.classList.toggle('hidden', !show);
+  if (page) page.classList.toggle('detail-search-visible', show);
+  if (!show) {
+    state.detailSearch = '';
+    input.value = '';
+    clear.classList.add('hidden');
+    return;
+  }
+  if (type === 'notes') {
+    input.placeholder = state.detailCategory
+      ? (isPasswordCategory(state.detailCategory)
+        ? '搜索密码名称'
+        : `搜索${state.detailCategory}`)
+      : '搜索全部顺手记';
+  } else {
+    input.placeholder = state.detailCategory
+      ? `搜索${state.detailCategory}`
+      : (type === 'income' ? '搜索收入' : '搜索支出');
+  }
+  input.value = state.detailSearch || '';
+  clear.classList.toggle('hidden', !state.detailSearch);
+}
+
+function detailSearchEmpty(query) {
+  const el = document.createElement('div');
+  el.className = 'detail-search-empty';
+  el.innerHTML = `没有找到与「<b>${escapeHtml(query)}</b>」匹配的记录。`;
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.dataset.clearDetailSearch = '1';
+  clear.textContent = '清除搜索';
+  el.appendChild(document.createElement('br'));
+  el.appendChild(clear);
+  return el;
+}
+
+// 一条条目 -> 一行 DOM
+function entryRow(entry, hideCatName, hideTime = false) {
+  if (entry.kind === 'bills') return billRow(entry.data, hideCatName);
+  return noteRow(entry.data, hideCatName, hideTime);
+}
+
+// 空列表提示语：分清楚是"筛出来是空的"还是"本来就没有"
+/* 空列表时该显示什么。
+ * 不只是"没有数据"，还要说清楚**这里是什么**、**我该干嘛**。 */
+function renderDetailEmpty(type, range, category) {
+  const scope = range === 'all' ? '' : '这个范围里';
+  let text = '';
+  let action = '去记一笔';
+
+  if (category) {
+    text = `${scope ? '这个范围里' : ''}没有「${category}」的记录。\n\n点上方「筛选」可以换分类，或者看全部分类。`;
+  } else if (type === 'income') {
+    text = scope ? '这个范围里还没有收入' : '还没有收入。\n\n回「记录」页，点下面那一行收入分类（工资 / 红包 / 其他收入）就能记。';
+  } else if (type === 'expense') {
+    text = scope ? '这个范围里还没有支出' : '还没有支出。\n\n回「记录」页，点一下支出分类（餐饮 / 交通 …），填个金额就行。';
+  } else {
+    text = scope ? '这个范围里还没有顺手记' : '还没有顺手记。\n\n顺手记是没有金额的那些：待办、密码、备忘。点一下对应的分类记一句就行。';
+  }
+
+  const cat = $('#detail-empty-cat');
+  if (cat) cat.src = type === 'expense'
+    ? './icons/xiaoke-ip-write.png'
+    : './icons/xiaoke-ip-think.png';
+  $('#detail-empty-text').textContent = text;
+  $('#detail-empty-action').textContent = action;
+}
+
+// groupBy / dayKey / fmtDayLabel 也都在 js/core.js
+
+// 账目里存的是分类名，而记账 / 顺手记可能有同名分类（比如都有「其他」），
+// 所以优先按记账分类找图标；实在找不到就按原名显示，不能显示成「待分类」误导人
+function expenseCatOf(name, type = 'expense') {
+  return topCatsOfType(type).find((c) => c.name === name)
+    || CATEGORIES.find((c) => c.name === name && (c.type || 'expense') === type)
+    || { name: name || '未分类', icon: '📦' };
+}
+
+// 一条记账（hideCatName = 在"按分类"的分组里，标题就不重复写分类名）
+function billRow(r, hideCatName) {
+  const cat = expenseCatOf(r.category);
+  const isIncome = r.kind === 'income';
+  const item = document.createElement('div');
+  item.className = 'list-item' + (isIncome ? ' income' : '');
+  item.dataset.id = r.id;
+  item.dataset.kind = 'bills';
+  /* 行结构（和主流记账 App 一致）：
+       第一行：分类名（主信息）              金额
+       第二行：备注 · 时间（次要信息，小一号灰字）
+     按天分组时**不再重复写日期**（分组标题已经写了"今天/昨天"），只留具体时间。
+     编辑按钮去掉：点整行就是编辑（用户的习惯，也是主流做法）；删除留一个图标。*/
+  const sub = [r.remark ? escapeHtml(r.remark) : '', hideCatName ? fmtTime(r.date) : hhmm(r.date)]
+    .filter(Boolean).join(' · ');
+  item.innerHTML = `
+    <div class="item-icon">${escapeHtml(cat.icon)}</div>
+    <div class="item-main">
+      <div class="item-title">${escapeHtml(cat.name)}${r.subcategory ? ` · ${escapeHtml(r.subcategory)}` : ''}</div>
+      <div class="item-sub">${sub}</div>
+    </div>
+    <div class="item-amount${isIncome ? ' income' : ''}">${fmtAmount(r.amount)}</div>
+    <div class="item-actions bill-delete-actions">
+      ${iconBtn('danger del-rec', '删除', SVG_TRASH, r.id)}
+    </div>`;
+  return item;
+}
+
+// 折叠记忆：存 localStorage，刷新和切 Tab 之后还保持；「我的」页可以一键全展开
+const collapsedGroups = new Set(prefs.getCollapsed('detail'));
+
+function toggleGroupCollapsed(key) {
+  if (collapsedGroups.has(key)) collapsedGroups.delete(key);
+  else collapsedGroups.add(key);
+  prefs.setCollapsed('detail', Array.from(collapsedGroups));
+  return collapsedGroups.has(key);
+}
+
+function expandAllGroups() {
+  collapsedGroups.clear();
+  prefs.clearCollapsed('detail');
+  renderDetail();
+}
+
+// 分组的统一外壳：可折叠、吸顶的标题 + 包框
+function groupBlock(key, headHtml, rows) {
+  const wrap = document.createElement('div');
+  wrap.className = 'cat-group-block' + (collapsedGroups.has(key) ? ' collapsed' : '');
+  wrap.dataset.groupKey = key;
+  wrap.innerHTML = `
+    <div class="cat-group-head">
+      <span class="cat-group-caret">${SVG_CARET}</span>
+      ${headHtml}
+    </div>
+    <div class="group-list"></div>`;
+  const listBox = wrap.querySelector('.group-list');
+  rows.forEach((el) => listBox.appendChild(el));
+  return wrap;
+}
+
+// 分组标题里的当日/当类汇总
+function billsMetaOf(entries) {
+  const bills = entries.filter((e) => e.kind === 'bills');
+  const total = bills.reduce((s, e) => s + (Number(e.data.amount) || 0), 0);
+  return `${bills.length} 笔 · ¥${fmtAmount(total)}`;
+}
+
+// 一组（同一天）：日期 + 当日汇总；记账和顺手记混在一起
+function dayGroupBlock(entries) {
+  const bills = entries.filter((e) => e.kind === 'bills');
+  const notes = entries.filter((e) => e.kind === 'notes');
+  const pieces = [];
+  if (bills.length) pieces.push(billsMetaOf(entries));
+  if (notes.length) pieces.push(`${notes.length} 条`);
+
+  return groupBlock(
+    `detail|time|${dayKey(entries[0].data.date)}`,
+    `<span class="cat-group-name">${escapeHtml(fmtDayLabel(entries[0].data.date))}</span>
+     <span class="cat-group-meta">${pieces.join(' · ')}</span>`,
+    entries.map((e) => entryRow(e, false))
+  );
+}
+
+/* ---------- 记账条目编辑（改金额 / 分类 / 备注） ---------- */
+/* 明细列表只绑这一次：点行本身或点「编辑」都是编辑，点「删除」是删除。
+   记账 / 顺手记两张表的 id 会撞号，所以按 (kind, id) 找。 */
+$('#detail-list').addEventListener('click', async (e) => {
+  if (rowSwipeSuppress) return;
+  const row = e.target.closest('.list-item');
+  if (!row) return;
+  const entry = findEntry(row);
+  if (!entry) return;
+
+  if (e.target.closest('select')) return; // 点下拉本身别弹编辑
+
+  if (entry.kind === 'bills') {
+    if (e.target.closest('.del-rec')) { await deleteRecord(entry.data); return; }
+    openEditRecordModal(entry.data);
+    return;
+  }
+  if (isPasswordCategory(entry.data.category)) {
+    if (e.target.closest('.del-note')) { await deleteNote(entry.data); return; }
+    const reveal = e.target.closest('.pw-reveal');
+    if (reveal) {
+      const value = row.querySelector('.password-value');
+      const show = reveal.getAttribute('aria-pressed') !== 'true';
+      if (value) value.textContent = show ? entry.data.password : '••••••••';
+      reveal.innerHTML = show ? SVG_EYE_OFF : SVG_EYE;
+      reveal.setAttribute('aria-pressed', String(show));
+      reveal.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+      reveal.title = show ? '隐藏密码' : '显示密码';
+      return;
+    }
+    const copy = e.target.closest('.pw-copy');
+    if (copy) {
+      if (await copyPasswordValue(entry.data.password || '')) flashCopied(copy);
+      return;
+    }
+    openEditPasswordModal(entry.data);
+    return;
+  }
+  if (e.target.closest('.del-note')) { await deleteNote(entry.data); return; }
+  openEditNoteModal(entry.data);
+});
+
+// 从一行 DOM 反查它在缓存里的条目（必须 kind + id 一起比）
+function findEntry(row) {
+  const id = Number(row.dataset.id);
+  const kind = row.dataset.kind;
+  return detailCache.find((x) => x.kind === kind && Number(x.data.id) === id) || null;
+}
+
+// 删除一条记账（ask=false 用于左滑删除，靠撤销兜底）
+async function deleteRecord(record, ask = true) {
+  if (ask && !confirm(`确定删除这条记账吗？\n${record.remark || '(无备注)'} ¥${fmtAmount(record.amount)}`)) return;
+  // 以数据库里的当前内容为准，别拿列表缓存（缓存可能是旧的，撤销会还原成旧版本）
+  const fresh = (await dbGetAll('records')).find((r) => r.id === record.id) || record;
+  hideUndo();
+  await dbDelete('records', fresh.id);
+  await renderDetail();
+  showUndo('已删除记账', async () => {
+    await dbAdd('records', { ...fresh }); // 连 id 一起还原
+    await renderDetail();
+  });
+}
+
+function openEditRecordModal(record) {
+  state.editingRecordId = record.id;
+  state.editingStore = 'records';
+  state.editingRecordCategory = record.category || '';
+  state.editingRecordSubcat = record.subcategory || '';
+  state.editDate = dayKey(record.date || Date.now());
+  syncEditDateRows();
+
+  $('#record-modal .modal-title').textContent = '编辑记账';
+  $('#edit-amount').value = record.amount;
+  syncAmountWidth($('#edit-amount'));
+  $('#edit-remark').value = record.remark || '';
+  renderEditCats();
+
+  $('#record-modal').classList.remove('hidden');
+  focusIfDesktop($('#edit-amount'));
+}
+
+// 弹窗里的分类 chips：支出分类 + 收入分类
+function renderEditCats() {
+  const box = $('#edit-cats');
+  box.innerHTML = '';
+  // 支出分类 + 收入分类都列出来，选哪个就等于把这笔改成支出 / 收入
+  const list = [
+    ...topCatsOfKind('expense').map((c) => ({ name: c.name, icon: c.icon, kind: 'expense' })),
+    ...topCatsOfKind('income').map((c) => ({ name: c.name, icon: c.icon, kind: 'income' })),
+  ];
+
+  list.forEach((c) => {
+    const chip = document.createElement('button');
+    chip.className = 'cat-chip' + (c.name === state.editingRecordCategory ? ' active' : '')
+      + (c.kind === 'income' ? ' income' : '');
+    chip.textContent = `${c.icon} ${c.name}`;
+    chip.addEventListener('click', () => {
+      state.editingRecordCategory = c.name;
+      if (!subcatsOf(c.name, 'expense').some((k) => k.name === state.editingRecordSubcat)) {
+        state.editingRecordSubcat = '';
+      }
+      renderEditCats();
+    });
+    box.appendChild(chip);
+  });
+  renderEditSubcats();
+}
+
+// 编辑记账时的二级分类 chips：只有父分类下有子分类才出现
+function renderEditSubcats() {
+  const label = $('#edit-subcat-label');
+  const box = $('#edit-subcats');
+  const parent = state.editingRecordCategory;
+  const kids = parent ? subcatsOf(parent, 'expense') : [];
+  if (!kids.some((k) => k.name === state.editingRecordSubcat)) state.editingRecordSubcat = '';
+  label.classList.toggle('hidden', !kids.length);
+  box.classList.toggle('hidden', !kids.length);
+  box.innerHTML = '';
+  if (!kids.length) return;
+  const mk = (name, text) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cat-chip' + ((state.editingRecordSubcat || '') === name ? ' active' : '');
+    b.textContent = text;
+    b.addEventListener('click', () => {
+      state.editingRecordSubcat = name;
+      renderEditSubcats();
+    });
+    box.appendChild(b);
+  };
+  mk('', '不选');
+  kids.forEach((k) => mk(k.name, k.name));
+}
+
+function closeRecordModal() {
+  $('#record-modal').classList.add('hidden');
+  state.editingRecordId = null;
+  state.editingRecordCategory = null;
+  state.editingRecordSubcat = '';
+  state.editingStore = null;
+}
+
+async function handleSaveRecord() {
+  const id = state.editingRecordId;
+  const store = state.editingStore || 'records';
+  const category = state.editingRecordCategory;
+  const amount = parseFloat($('#edit-amount').value);
+  const remark = $('#edit-remark').value.trim();
+
+  if (isNaN(amount) || amount < 0) { alert('金额好像不对，检查一下'); return; }
+  if (!category) { alert('选一个分类吧'); return; }
+
+  const old = (await dbGetAll(store)).find((r) => r.id === id);
+  if (!old) { closeRecordModal(); return; }
+
+  // 选了哪个分类，就把这笔的收支也定成那个分类的收支
+  const catOf = topCatsOfType('expense').find((c) => c.name === category);
+  const kind = catOf && catOf.kind === 'income' ? 'income' : 'expense';
+
+  hideUndo();
+  let learned = null;
+  await dbPut('records', {
+    ...old,
+    amount,
+    remark,
+    category,
+    kind,
+    subcategory: state.editingRecordSubcat || '',
+    date: editedDateForSave(old.date),
+  });
+  if (category !== old.category) {
+    learned = await learnCategoryKeyword(remark, category, (matchCategory(remark, 'expense') || {}).name);
+  }
+  const undoAction = async () => {
+    await dbPut('records', old);
+    await unlearnKeyword(learned);
+  };
+
+  closeRecordModal();
+  await renderDetail();
+  showUndo('已修改', async () => {
+    await undoAction();
+    await renderDetail();
+  });
+}
+
+// 一条顺手记（inGroup = 在分类分组里，副标题就不重复写分类名了）
+function noteRow(n, hideCatName, hideTime = false) {
+  if (isPasswordCategory(n.category)) return passwordRow(n);
+  const cat = topCatsOfType('note').find((c) => c.name === n.category) || null;
+  const due = n.remindAt && !n.remindDone && n.remindAt <= Date.now();
+  const remindHtml = n.remindAt
+    ? `<span class="remind-tag${due ? ' overdue' : ''}">🔔 ${escapeHtml(Core.fmtRemind(n.remindAt))}</span> · `
+    : '';
+  const catLabel = cat ? cat.name + (n.subcategory ? ` · ${n.subcategory}` : '') : '';
+  const title = noteTitle(n) || (Array.isArray(n.items) && n.items.length ? '清单' : '');
+  const noteBody = noteBodyText(n);
+  const isChecklist = Array.isArray(n.items) && n.items.length > 0;
+  const doneCount = isChecklist ? n.items.filter((it) => it.done).length : 0;
+  const checklistMeta = isChecklist ? `完成 ${doneCount}/${n.items.length}` : '';
+  const sub = [hideCatName ? '' : catLabel, noteBody, checklistMeta, noteRemarkText(n),
+    hideTime ? '' : (hideCatName ? fmtTime(n.date) : hhmm(n.date))].filter(Boolean).join(' · ');
+  const item = document.createElement('div');
+  item.className = 'list-item note-entry';
+  item.dataset.id = n.id;
+  item.dataset.kind = 'notes';
+  item.innerHTML = `
+    <div class="item-icon">${escapeHtml(cat ? cat.icon : '📝')}</div>
+    <div class="item-main">
+      <div class="note-row-head">
+        <div class="item-title note-entry-title">${escapeHtml(title)}</div>
+      </div>
+      <div class="note-meta-line">
+        <div class="item-sub note-entry-sub${noteBody ? ' note-body-line' : ''}">${remindHtml}${escapeHtml(sub)}</div>
+        <div class="note-actions">
+          ${iconBtn('danger del-note', '删除', SVG_TRASH, n.id)}
+        </div>
+      </div>
+    </div>`;
+  return item;
+}
+
+function passwordRow(n) {
+  const item = document.createElement('div');
+  item.className = 'list-item password-row';
+  item.dataset.id = n.id;
+  item.dataset.kind = 'notes';
+  const hasPassword = typeof n.password === 'string' && n.password.length > 0;
+  item.innerHTML = `
+    <div class="item-icon">🔑</div>
+    <div class="item-main">
+      <div class="note-row-head">
+        <div class="item-title">${escapeHtml(n.text || '未命名密码')}</div>
+      </div>
+      <div class="note-meta-line password-line">
+        <span class="password-value">${hasPassword ? '••••••••' : '点一下补录实际密码'}</span>
+        <div class="note-actions password-actions">
+          ${hasPassword ? `<button type="button" class="password-icon-btn pw-reveal"
+            aria-label="显示密码" aria-pressed="false" title="显示密码">${SVG_EYE}</button>
+          <button type="button" class="password-icon-btn pw-copy"
+            aria-label="复制密码" title="复制密码">${SVG_COPY}</button>` : ''}
+          ${iconBtn('danger del-note password-delete', '删除', SVG_TRASH, n.id)}
+        </div>
+      </div>
+    </div>`;
+  return item;
+}
+
+async function copyPasswordValue(value) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      const input = document.createElement('textarea');
+      input.value = value;
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand('copy');
+      input.remove();
+    }
+    showUndo('密码已复制', null, { noUndo: true });
+    return true;
+  } catch (e) {
+    alert('复制失败，请长按密码手动复制');
+    return false;
+  }
+}
+
+function flashCopied(button) {
+  if (!button) return;
+  clearTimeout(button._copiedTimer);
+  button.classList.add('copied');
+  button.innerHTML = SVG_CHECK;
+  button.setAttribute('aria-label', '已复制');
+  button.title = '已复制';
+  button._copiedTimer = setTimeout(() => {
+    button.classList.remove('copied');
+    button.innerHTML = SVG_COPY;
+    button.setAttribute('aria-label', '复制密码');
+    button.title = '复制密码';
+  }, 1100);
+}
+
+
+/* ---------- 顺手记编辑（改文字 / 分类 / 备注） ---------- */
+// 删除一条顺手记（ask=false 用于左滑删除）
+async function deleteNote(note, ask = true) {
+  if (ask && !confirm(`确定删除这条顺手记吗？\n${noteTitle(note)}`)) return;
+  const fresh = (await dbGetAll('notes')).find((n) => n.id === note.id) || note;
+  hideUndo();
+  await dbDelete('notes', fresh.id);
+  await renderDetail();
+  showUndo('已删除顺手记', async () => {
+    await dbAdd('notes', { ...fresh }); // 连 id 一起还原
+    await renderDetail();
+  });
+}
+
+function openEditNoteModal(note) {
+  state.editingNoteId = note.id;
+  state.editingNoteCategory = note.category || defaultNoteCategoryName();
+  state.editingNoteSubcat = note.subcategory || '';
+  state.editDate = dayKey(note.date || Date.now());
+  syncEditDateRows();
+
+  state.ckDraft = Array.isArray(note.items) ? note.items.map((it) => ({ text: it.text, done: !!it.done })) : null;
+  if (state.editingNoteCategory === CHECKLIST_CAT_NAME && (!state.ckDraft || !state.ckDraft.length)) {
+    state.ckDraft = [{ text: '', done: false }];
+  }
+  $('#note-edit-title').value = noteTitle(note) || '';
+  $('#note-edit-text').value = note.title ? noteBodyText(note) : '';
+  $('#note-edit-remark').value = noteRemarkText(note);
+  const isChecklist = state.editingNoteCategory === CHECKLIST_CAT_NAME;
+  renderNoteEditCats();
+  syncNoteEditItems();
+
+  $('#note-modal').classList.remove('hidden');
+  focusIfDesktop(isChecklist ? $('#note-edit-title') : $('#note-edit-text'));
+}
+
+function openEditPasswordModal(note) {
+  state.editingPasswordId = note.id;
+  state.editDate = dayKey(note.date || Date.now());
+  syncEditDateRows();
+  $('#password-edit-name').value = note.text || '';
+  $('#password-edit-value').value = note.password || '';
+  $('#password-edit-value').type = 'password';
+  $('#password-edit-toggle').textContent = '显示';
+  $('#password-edit-modal').classList.remove('hidden');
+  focusIfDesktop($('#password-edit-name'));
+}
+
+function closePasswordModal() {
+  $('#password-edit-modal').classList.add('hidden');
+  state.editingPasswordId = null;
+  $('#password-edit-name').value = '';
+  $('#password-edit-value').value = '';
+}
+
+async function handleSavePassword() {
+  const name = $('#password-edit-name').value.trim();
+  const password = $('#password-edit-value').value;
+  if (!name) { alert('请输入密码名称'); return; }
+  if (!password) { alert('请输入实际密码'); return; }
+  const rows = await dbGetAll('notes');
+  const old = rows.find((n) => n.id === state.editingPasswordId);
+  if (!old) { closePasswordModal(); return; }
+  const duplicate = rows.find((n) => n.id !== old.id
+    && (n.category || '') === (old.category || '')
+    && normalizedPasswordName(n.text) === normalizedPasswordName(name));
+  if (duplicate) {
+    alert(`已经有同名密码「${name}」，请直接编辑那一条，避免重复。`);
+    return;
+  }
+  const next = { ...old, text: name, password, date: editedDateForSave(old.date) };
+  delete next.tags;
+  hideUndo();
+  await dbPut('notes', next);
+  closePasswordModal();
+  await renderDetail();
+  showUndo('已修改密码', async () => {
+    await dbPut('notes', old);
+    await renderDetail();
+  });
+}
+
+// 编辑弹窗：项目区的显示/隐藏（分类是不是「清单」决定）
+function syncNoteEditItems() {
+  const wrap = $('#note-edit-items-wrap');
+  const on = state.editingNoteCategory === CHECKLIST_CAT_NAME;
+  if (wrap) wrap.classList.toggle('hidden', !on);
+  const bodyFields = $('#note-edit-text-field');
+  if (bodyFields) bodyFields.classList.toggle('hidden', on);
+  if (on) renderModalChecklist();
+}
+
+// 编辑弹窗里的清单项目：勾选 / 改名 / 删除 / 加一项
+function renderModalChecklist() {
+  const box = $('#note-edit-items');
+  if (!box || !state.ckDraft) return;
+  box.innerHTML = '';
+  state.ckDraft.forEach((it, i) => {
+    const row = document.createElement('div');
+    row.className = 'ck-row';
+    row.innerHTML = `<input type="checkbox" class="ck-box"${it.done ? ' checked' : ''}>
+      <input type="text" class="ck-text" value="${escapeHtml(it.text)}">
+      <button type="button" class="ck-del" aria-label="删除这一项">✕</button>`;
+    if (it.done) row.classList.add('done');
+    row.querySelector('.ck-box').addEventListener('change', (e) => {
+      it.done = e.target.checked;
+      row.classList.toggle('done', it.done);
+      updateCkProgress('#note-edit-ck-head', state.ckDraft);
+    });
+    row.querySelector('.ck-text').addEventListener('input', (e) => { it.text = e.target.value; });
+    row.querySelector('.ck-del').addEventListener('click', () => { state.ckDraft.splice(i, 1); renderModalChecklist(); });
+    box.appendChild(row);
+  });
+  updateCkProgress('#note-edit-ck-head', state.ckDraft);
+}
+
+// 弹窗里的分类 chips（顺手记分类）
+function renderNoteEditCats() {
+  const box = $('#note-edit-cats');
+  box.innerHTML = '';
+  topCatsOfType('note').forEach((c) => {
+    const chip = document.createElement('button');
+    chip.className = 'cat-chip' + (c.name === state.editingNoteCategory ? ' active' : '');
+    chip.textContent = `${c.icon} ${c.name}`;
+    chip.addEventListener('click', () => {
+      state.editingNoteCategory = c.name;
+      if (!subcatsOf(c.name, 'note').some((k) => k.name === state.editingNoteSubcat)) {
+        state.editingNoteSubcat = '';
+      }
+      // 选到「清单」→ 出现项目区（没有就先给一个空项）；换成别的分类 → 收起
+      if (c.name === CHECKLIST_CAT_NAME) {
+        if (!state.ckDraft || !state.ckDraft.length) state.ckDraft = [{ text: '', done: false }];
+      } else {
+        state.ckDraft = null;
+      }
+      renderNoteEditCats();
+      syncNoteEditItems();
+    });
+    box.appendChild(chip);
+  });
+  renderNoteEditSubcats();
+}
+
+// 编辑顺手记时的二级分类 chips
+function renderNoteEditSubcats() {
+  const label = $('#note-edit-subcat-label');
+  const box = $('#note-edit-subcats');
+  const parent = state.editingNoteCategory;
+  const kids = parent ? subcatsOf(parent, 'note') : [];
+  if (!kids.some((k) => k.name === state.editingNoteSubcat)) state.editingNoteSubcat = '';
+  label.classList.toggle('hidden', !kids.length);
+  box.classList.toggle('hidden', !kids.length);
+  box.innerHTML = '';
+  if (!kids.length) return;
+  const mk = (name, text) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cat-chip' + ((state.editingNoteSubcat || '') === name ? ' active' : '');
+    b.textContent = text;
+    b.addEventListener('click', () => {
+      state.editingNoteSubcat = name;
+      renderNoteEditSubcats();
+    });
+    box.appendChild(b);
+  };
+  mk('', '不选');
+  kids.forEach((k) => mk(k.name, k.name));
+}
+
+function closeNoteModal() {
+  $('#note-modal').classList.add('hidden');
+  state.editingNoteId = null;
+  state.editingNoteCategory = null;
+  state.editingNoteSubcat = '';
+}
+
+async function handleSaveNote() {
+  const title = $('#note-edit-title').value.trim();
+  const isChecklist = state.editingNoteCategory === CHECKLIST_CAT_NAME;
+  const text = isChecklist ? '' : $('#note-edit-text').value.trim();
+  const items = isChecklist
+    ? (state.ckDraft || []).map((it) => ({ text: String(it.text || '').trim(), done: !!it.done })).filter((it) => it.text)
+    : null;
+  if (isChecklist && !(items && items.length)) {
+    alert('清单里先加一项再保存');
+    return;
+  }
+  if (!isChecklist && !title && !text) {
+    alert('写点什么再保存');
+    return;
+  }
+
+  const old = (await dbGetAll('notes')).find((n) => n.id === state.editingNoteId);
+  if (!old) { closeNoteModal(); return; }
+
+  // 旧清单可能还有独立的 text 说明。它已经没有编辑入口，但保存时不能悄悄删掉：
+  // 原本已有 title → 保留旧说明数据；原本没有 title → 旧 text 已经预填成标题，text 改回占位值。
+  const preservedChecklistText = old.category === CHECKLIST_CAT_NAME && String(old.title || '').trim()
+    ? (String(old.text || '').trim() || '清单')
+    : '清单';
+  const nextDate = editedDateForSave(old.date);
+  const dateDayMoved = dayKey(nextDate) !== dayKey(old.date);
+  const next = {
+    ...old,
+    text: isChecklist ? preservedChecklistText
+      : (text || (state.editingNoteCategory === REMIND_CAT_NAME ? REMIND_CAT_NAME : '')),
+    category: state.editingNoteCategory || '',
+    subcategory: state.editingNoteSubcat || '',
+    remark: $('#note-edit-remark').value.trim(),
+    date: nextDate,
+  };
+  if (title) next.title = title;
+  else delete next.title;
+  delete next.tags; // 老的标签字段不再使用
+  if (items) {
+    // **项目有增删就刷新时间**：让"今天加一样、明天加一样"的清单自然浮到最近，不用置顶
+    const before = JSON.stringify((old.items || []).map((i) => i.text));
+    const after = JSON.stringify(items.map((i) => i.text));
+    if (before !== after && !dateDayMoved) next.date = Date.now();
+    if (items.length) next.items = items; else delete next.items;
+  }
+
+  hideUndo();
+  await dbPut('notes', next);
+  closeNoteModal();
+  await renderDetail();
+
+  // 改了分类也是"教"系统一次：下次遇到同样的文字自动认出来
+  let learned = null;
+  if (next.category !== old.category) {
+    learned = await learnCategoryKeyword(text || title, next.category,
+      (matchCategory(text || title, 'note') || {}).name, 'note');
+  }
+
+  showUndo('已修改', async () => {
+    await dbPut('notes', old);
+    await unlearnKeyword(learned);
+    await renderDetail();
+  });
+}
+
+/* ---------- 我的页数据条数 ---------- */
+function updateMineCounts(bills, notes) {
+  $('#mine-counts').textContent = `记账 ${bills} 条 · 顺手记 ${notes} 条`;
+  // 「全部展开」只在真的折叠过分组时才出现，平时不占位置
+  $('#expand-all-row').classList.toggle('hidden', collapsedGroups.size === 0);
+}
+
+/* 「待分类」这个状态已经取消（2026-10-10）。
+   老数据里还留在 pending 表里的条目，在这里并进记账，分类落到「其他」。
+   - 只搬一次，用 localStorage 标记，**不升 DB 版本**（升级事务卡住会把应用整个搞挂）
+   - 还是原样保留 pending 表本身：万一还有旧数据，不删表就不会触发建表升级
+   - 搬之前先喊一声，免得用户发现"我那条待分类不见了" */
+async function foldPendingIntoRecords() {
+  let rows = [];
+  try {
+    rows = await dbGetAll('pending');
+  } catch (err) {
+    return; // 没有这张表就当没有待分类，别让启动挂掉
+  }
+  if (!rows.length) return;
+  for (const row of rows) {
+    const { id, ...data } = row; // 丢掉旧 id：两张表的 id 各自自增，直接搬会撞号
+    const kind = data.kind === 'income' ? 'income' : 'expense';
+    const fallback = kindFallbackName(UNKNOWN_CAT.name, kind);
+    await dbAdd('records', { ...data, category: fallback, kind });
+    await dbDelete('pending', row.id);
+  }
+  showUndo(`已把 ${rows.length} 条「待分类」并进记账（分类：其他）`, null, { noUndo: true });
+}
+
+// fmtAmount 在 js/core.js
+
+/* ---------- 分类管理页渲染（支出 / 收入 / 顺手记 三组） ---------- */
+const expandedSubcats = new Set();
+
+function categoryGroupCollapsed(group) {
+  return prefs.getValue(`cat-group-${group}-collapsed`, '0') === '1';
+}
+
+function setCategoryGroupCollapsed(group, collapsed) {
+  prefs.setValue(`cat-group-${group}-collapsed`, collapsed ? '1' : '0');
+  const box = document.querySelector(`.cat-group[data-cat-group="${group}"]`);
+  const btn = box ? box.querySelector('.cat-group-toggle') : null;
+  if (box) box.classList.toggle('collapsed', collapsed);
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.setAttribute('aria-label', `${collapsed ? '展开' : '收起'}${group === 'note' ? '顺手记' : (group === 'income' ? '收入' : '支出')}分类`);
+  }
+}
+
+function syncCategoryGroupCollapsed() {
+  ['expense', 'income', 'note'].forEach((group) => {
+    setCategoryGroupCollapsed(group, categoryGroupCollapsed(group));
+  });
+}
+
+async function renderCategories() {
+  await loadCategories();
+  // 记账那套拆成支出 / 收入两组，顺手记单独一组
+  renderCategoryGroup('expense', '#cat-list-expense', '#cat-empty-expense');
+  renderCategoryGroup('income', '#cat-list-income', '#cat-empty-income');
+  renderCategoryGroup('note', '#cat-list-note', '#cat-empty-note');
+  // 每组各有多少个，直接写在标题后面，不用数
+  $('#cat-count-expense').textContent = `${topCatsOfKind('expense').length} 个`;
+  $('#cat-count-income').textContent = `${topCatsOfKind('income').length} 个`;
+  $('#cat-count-note').textContent = `${topCatsOfType('note').length} 个`;
+  syncCategoryGroupCollapsed();
+  renderTagRows(); // 记录页的快捷标签跟着分类一起刷新
+}
+
+// 渲染一组分类：顶级分类 + 缩进的二级分类（关键词是底层识别能力，不展示）
+// group 传 'note' = 顺手记那套；传 'expense' / 'income' = 记账那套里的收支
+function renderCategoryGroup(group, listSel, emptySel) {
+  const all = group === 'note' ? catsOfType('note') : catsOfKind(group);
+  const parents = all.filter((c) => !c.parent).sort((a, b) => (a.order || 0) - (b.order || 0));
+  const box = $(listSel);
+  box.innerHTML = '';
+  $(emptySel).style.display = parents.length ? 'none' : 'block';
+
+  parents.forEach((cat) => {
+    const kids = all.filter((c) => c.parent === cat.name)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const expanded = expandedSubcats.has(cat.name);
+    box.appendChild(categoryRow(cat, false, kids.length, expanded));
+    if (expanded) kids.forEach((kid) => box.appendChild(categoryRow(kid, true)));
+  });
+}
+
+// 一行分类：顶级分类带「+ 子分类」，二级分类缩进 + ↳ 标记
+function categoryRow(cat, isSub, subCount = 0, expanded = false) {
+  const item = document.createElement('div');
+  item.className = 'list-item' + (isSub ? ' sub-item' : '');
+  item.dataset.id = cat.id;
+  const titleHtml = isSub
+    ? `<div class="item-title">${escapeHtml(cat.name)}</div>`
+    : `<div class="cat-title-row">
+        <div class="item-title">${escapeHtml(cat.name)}</div>
+        ${subCount ? `<button type="button" class="subcat-toggle${expanded ? '' : ' collapsed'}"
+          data-id="${cat.id}" aria-expanded="${expanded}"
+          aria-label="${expanded ? '收起' : '展开'}${escapeHtml(cat.name)}的子分类">
+          ${SVG_CARET}<span>${subCount}</span>
+        </button>` : ''}
+      </div>`;
+  item.innerHTML = `
+    <div class="item-icon">${isSub ? '↳' : escapeHtml(cat.icon)}</div>
+    <div class="item-main">${titleHtml}</div>
+    <div class="item-actions">
+      ${isSub ? '' : iconBtn('add-subcat', '添加子分类', SVG_PLUS, cat.id)}
+      ${iconBtn('edit-cat', '编辑', SVG_EDIT, cat.id)}
+      ${iconBtn('danger del-cat', '删除', SVG_TRASH, cat.id)}
+    </div>`;
+  return item;
+}
+
+// 事件委托：整个「我的」页绑一次，添加 / 编辑 / 删除分类都走这里
+// （其它按钮没有 data-id，Number 出来是 NaN，find 匹配不到，自然会被忽略）
+$('#page-mine').addEventListener('click', async (e) => {
+  const addBtn = e.target.closest('.add-cat-btn');
+  if (addBtn) {
+    const group = addBtn.dataset.type === 'note' ? 'note' : addBtn.dataset.kind;
+    setCategoryGroupCollapsed(group, false);
+    openEditCategoryModal(null, addBtn.dataset.type, addBtn.dataset.kind);
+    return;
+  }
+
+  const groupToggle = e.target.closest('.cat-group-toggle');
+  if (groupToggle) {
+    const group = groupToggle.dataset.catGroupToggle;
+    const box = groupToggle.closest('.cat-group');
+    setCategoryGroupCollapsed(group, !box.classList.contains('collapsed'));
+    return;
+  }
+
+  const target = e.target.closest('button');
+  if (!target) return;
+
+  const id = Number(target.dataset.id);
+  const cat = CATEGORIES.find((c) => c.id === id);
+  if (!cat) return;
+
+  if (target.classList.contains('subcat-toggle')) {
+    if (expandedSubcats.has(cat.name)) expandedSubcats.delete(cat.name);
+    else expandedSubcats.add(cat.name);
+    await renderCategories();
+  } else if (target.classList.contains('add-subcat')) {
+    openEditCategoryModal(null, cat.type || 'expense', cat.kind || 'expense', cat.name);
+  } else if (target.classList.contains('edit-cat')) {
+    openEditCategoryModal(cat);
+  } else if (target.classList.contains('del-cat')) {
+    await removeCategoryWithEntries(cat);
+  }
+});
+
+/* —— 改名 / 删除时，已记下的条目跟着走，不能丢 —— */
+// 改名：把已经记下的条目里的分类名一起改掉
+async function renameCategoryEntries(oldName, newName, type) {
+  const store = type === 'note' ? 'notes' : 'records';
+  const rows = await dbGetAll(store);
+  for (const row of rows.filter((r) => r.category === oldName)) {
+    await dbPut(store, { ...row, category: newName });
+  }
+}
+
+// 父分类改名：子分类的 parent 跟着改
+async function renameChildParents(oldName, newName, type) {
+  const kids = CATEGORIES.filter((c) => c.parent === oldName && (c.type || 'expense') === type);
+  for (const kid of kids) await saveCategory({ ...kid, parent: newName });
+}
+
+// 二级分类改名：只改「这个父分类下、带这个 subcategory」的条目
+async function renameSubcategoryEntries(parent, oldName, newName, type) {
+  const store = type === 'note' ? 'notes' : 'records';
+  const rows = await dbGetAll(store);
+  for (const row of rows.filter((r) => r.category === parent && r.subcategory === oldName)) {
+    await dbPut(store, { ...row, subcategory: newName });
+  }
+}
+
+// 删除顺手记分类时，条目落到哪个分类（优先「其他」）
+function noteFallbackName(excludeName) {
+  const rest = topCatsOfType('note').filter((c) => c.name !== excludeName);
+  const other = rest.find((c) => c.name === '其他');
+  // 一个都不剩时保留原名，宁可留个"孤儿分类"，也别把条目变成没分类
+  return (other || rest[0] || { name: excludeName }).name;
+}
+
+// 删除记账分类时，条目落到哪个分类：**同一收支里**优先「其他」，没有就取第一个。
+// 收入和支出各找各的——支出的条目不能因为「其他」是收入分类就跳过去。
+function kindFallbackName(excludeName, kind) {
+  const rest = topCatsOfKind(kind === 'income' ? 'income' : 'expense').filter((c) => c.name !== excludeName);
+  const other = rest.find((c) => c.name === '其他' || c.name === '其他收入');
+  return (other || rest[0] || { name: excludeName }).name;
+}
+
+// 删除分类：受影响的条目不能丢
+// 记账 → 落到「其他」（原来是挪进「待分类」，那个概念已经取消了）；顺手记 → 落到「其他」
+async function removeCategoryWithEntries(cat) {
+  const type = cat.type || 'expense';
+  const isSub = !!cat.parent;
+  const kids = isSub ? [] : CATEGORIES
+    .filter((c) => c.parent === cat.name && (c.type || 'expense') === type);
+  let tip;
+  if (isSub) {
+    tip = '已有的记录不会删除，只会去掉这个二级分类，仍然归在父分类下。';
+  } else if (kids.length) {
+    tip = `已有的记录不会删除，会移到「其他」；它的 ${kids.length} 个二级分类也会一起删除。`;
+  } else {
+    tip = type === 'note'
+      ? '已有的顺手记不会删除，会移到「其他」分类。'
+      : '已有的账目不会删除，会移到「其他」分类。';
+  }
+  if (!confirm(`确定删除分类「${cat.name}」吗？\n${tip}`)) return;
+
+  hideUndo();
+  const moved = []; // 供撤销还原
+
+  // 二级分类：只清掉 subcategory，父分类保留
+  if (isSub) {
+    const store = type === 'note' ? 'notes' : 'records';
+    const rows = (await dbGetAll(store))
+      .filter((r) => r.category === cat.parent && r.subcategory === cat.name);
+    for (const row of rows) {
+      await dbPut(store, { ...row, subcategory: '' });
+      moved.push({ store, data: row });
+    }
+    await deleteCategory(cat.id);
+    await renderCategories();
+    showUndo('已删除二级分类', async () => {
+      await saveCategory(cat);
+      for (const m of moved) await dbPut(m.store, m.data);
+      await renderCategories();
+    });
+    return;
+  }
+
+  // 顶级分类：记录（含所有二级分类下的）移动到兜底分类
+  if (type === 'expense') {
+    const fallback = kindFallbackName(cat.name, cat.kind);
+    const rows = await dbGetAll('records');
+    for (const row of rows.filter((r) => r.category === cat.name)) {
+      await dbPut('records', { ...row, category: fallback, subcategory: '' });
+      moved.push({ store: 'records', data: row }); // 存改动前的样子，撤销才能还原
+    }
+  } else {
+    const fallback = noteFallbackName(cat.name);
+    const rows = await dbGetAll('notes');
+    for (const row of rows.filter((n) => n.category === cat.name)) {
+      await dbPut('notes', { ...row, category: fallback, subcategory: '' });
+      moved.push({ store: 'notes', data: row }); // 存改动前的样子，撤销才能还原
+    }
+  }
+
+  for (const kid of kids) await deleteCategory(kid.id);
+  await deleteCategory(cat.id);
+  await renderCategories();
+
+  showUndo('已删除分类', async () => {
+    await saveCategory(cat);
+    for (const kid of kids) await saveCategory(kid);
+    for (const m of moved) {
+      if (m.store === 'records') await dbPut('records', m.data);
+      else await dbPut('notes', m.data);
+    }
+    await renderCategories();
+  });
+}
+
+// 打开编辑/添加分类弹窗；type 只在新增时用来决定加到哪一组
+function openEditCategoryModal(cat = null, type = 'expense', kind = 'expense', parent = '') {
+  state.editingCatId = cat ? cat.id : null;
+  state.editingCatType = cat ? (cat.type || 'expense') : type;
+  state.editingCatKind = cat ? (cat.kind || 'expense') : (type === 'note' ? null : kind);
+  state.editingCatParent = cat ? (cat.parent || '') : (parent || '');
+
+  const modal = $('#cat-modal');
+  const title = modal.querySelector('.modal-title');
+  const nameInput = $('#cat-name-input');
+  const iconInput = $('#cat-icon-input');
+  const isNote = state.editingCatType === 'note';
+  const isSub = !!state.editingCatParent;
+
+  if (cat) {
+    title.textContent = isSub ? '编辑二级分类' : (isNote ? '编辑顺手记分类' : '编辑记账分类');
+    nameInput.value = cat.name;
+    iconInput.value = cat.icon;
+  } else {
+    title.textContent = isSub ? '添加二级分类'
+      : (isNote ? '添加顺手记分类' : (kind === 'income' ? '添加收入分类' : '添加支出分类'));
+    nameInput.value = '';
+    iconInput.value = '';
+  }
+
+  // 二级分类继承父分类的图标和收支属性，这两块都藏起来
+  $('#cat-parent-hint').classList.toggle('hidden', !isSub);
+  $('#cat-parent-hint').textContent = isSub ? `父分类：${state.editingCatParent}` : '';
+  $('#cat-icon-field').classList.toggle('hidden', isSub);
+  renderCatKindChips(isNote || isSub);
+
+  // 打开时直接翻到当前图标所在的那一组，一眼能看到选的是哪个
+  activeIconGroup = groupIndexOfIcon(iconInput.value.trim());
+  renderIconPicker(iconInput.value.trim());
+  modal.classList.remove('hidden');
+  focusIfDesktop(nameInput);
+}
+
+// 弹窗里的「类型：支出 / 收入」。顺手记分类没有收支之分，整块藏起来。
+function renderCatKindChips(isNote) {
+  const field = $('#cat-kind-field');
+  field.classList.toggle('hidden', !!isNote);
+  if (isNote) return;
+  const box = $('#cat-kind-chips');
+  box.innerHTML = '';
+  [['expense', '支出'], ['income', '收入']].forEach(([kind, label]) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'cat-chip' + (state.editingCatKind === kind ? ' active' : '');
+    chip.textContent = label;
+    chip.addEventListener('click', () => {
+      state.editingCatKind = kind;
+      renderCatKindChips(false);
+    });
+    box.appendChild(chip);
+  });
+}
+
+// 常用图标网格：点一下就把这个图标填进去
+// 分组切换用的标签条（横向可滑）+ 当前分组的图标网格
+function renderIconPicker(selected) {
+  const tabs = $('#icon-tabs');
+  tabs.innerHTML = '';
+  ICON_GROUPS.forEach((group, i) => {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'icon-tab' + (i === activeIconGroup ? ' active' : '');
+    tab.textContent = group.name;
+    tab.addEventListener('click', () => {
+      if (i === activeIconGroup) return;
+      activeIconGroup = i;
+      // 切组时保留输入框里已有的图标，只换下面铺的那一片
+      renderIconPicker($('#cat-icon-input').value.trim());
+    });
+    tabs.appendChild(tab);
+  });
+  // 选中的标签滑进可视区，免得在小屏上被挡住
+  const active = tabs.querySelector('.icon-tab.active');
+  if (active && active.scrollIntoView) {
+    try { active.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) { /* 忽略 */ }
+  }
+  renderIconGrid(selected);
+  renderIconSuggestions(selected);
+}
+
+// 只画当前这一组的图标
+function renderIconGrid(selected) {
+  const group = ICON_GROUPS[activeIconGroup] || ICON_GROUPS[0];
+  const box = $('#icon-grid');
+  box.innerHTML = '';
+  group.icons.forEach((ic) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-chip' + (ic === selected ? ' active' : '');
+    btn.textContent = ic;
+    btn.addEventListener('click', () => {
+      $('#cat-icon-input').value = ic;
+      box.querySelectorAll('.icon-chip').forEach((el) => el.classList.remove('active'));
+      btn.classList.add('active');
+    });
+    box.appendChild(btn);
+  });
+}
+
+// 根据「分类名称」给一排推荐图标，放在分组标签上面
+function suggestIconsForName(name) {
+  const n = String(name || '').trim();
+  if (!n) return [];
+  const out = [];
+  ICON_SUGGESTIONS.forEach((rule) => {
+    if (!rule.keys.some((k) => n.indexOf(k) >= 0)) return;
+    rule.icons.forEach((ic) => { if (out.indexOf(ic) < 0) out.push(ic); });
+  });
+  return out.slice(0, 12);
+}
+
+function renderIconSuggestions(selected) {
+  const wrap = $('#icon-suggest');
+  const box = $('#icon-suggest-grid');
+  if (!wrap || !box) return;
+  const name = $('#cat-name-input').value.trim();
+  const icons = suggestIconsForName(name);
+  wrap.classList.toggle('hidden', !icons.length);
+  if (!icons.length) {
+    box.innerHTML = '';
+    $('#icon-suggest-title').textContent = '';
+    return;
+  }
+  $('#icon-suggest-title').textContent = `根据「${name}」推荐`;
+  box.innerHTML = '';
+  icons.forEach((ic) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-chip' + (ic === selected ? ' active' : '');
+    btn.textContent = ic;
+    btn.addEventListener('click', () => {
+      $('#cat-icon-input').value = ic;
+      syncIconHighlight(ic);
+    });
+    box.appendChild(btn);
+  });
+}
+
+// 手输 emoji 时只改高亮，不重建网格（重建会把滚动位置和选中分组冲掉）
+function syncIconHighlight(value) {
+  document.querySelectorAll('#icon-grid .icon-chip, #icon-suggest-grid .icon-chip').forEach((el) => {
+    el.classList.toggle('active', el.textContent === value);
+  });
+}
+
+// 分类名称一变就重算推荐；绑定放在顶层，不等数据库初始化完也能用
+$('#cat-name-input').addEventListener('input', () => {
+  renderIconSuggestions($('#cat-icon-input').value.trim());
+});
+
+// 关闭分类弹窗
+function closeCategoryModal() {
+  $('#cat-modal').classList.add('hidden');
+  state.editingCatId = null;
+  state.editingCatType = null;
+  state.editingCatParent = '';
+}
+
+// 保存分类
+async function handleSaveCategory() {
+  const isSub = !!state.editingCatParent;
+  const name = $('#cat-name-input').value.trim();
+  const icon = $('#cat-icon-input').value.trim();
+
+  if (!name) { alert('请输入分类名称'); return; }
+  if (!isSub && !icon) { alert('选一个图标吧'); return; }
+  if (name === UNKNOWN_CAT.name) { alert('「待分类」是系统保留名称，换一个吧'); return; }
+  if (isSub && name === state.editingCatParent) { alert('二级分类名不能和父分类一样'); return; }
+
+  if (state.editingCatId) {
+    // 编辑：关键词不展示也不修改，原样保留；改了名字就把已有条目一起改
+    const cat = CATEGORIES.find((c) => c.id === state.editingCatId);
+    if (!cat) return;
+    const type = cat.type || 'expense';
+    const parent = cat.parent || '';
+    const scope = parent ? subcatsOf(parent, type) : topCatsOfType(type);
+    if (cat.name !== name && scope.some((c) => c.id !== cat.id && c.name === name)) {
+      alert('这个分类名已经有了');
+      return;
+    }
+    const before = { ...cat, keywords: [...(cat.keywords || [])] };
+    // 父分类换图标时，二级分类继承的图标也要跟着换；撤销时要能还原
+    const kidsBefore = parent ? [] : CATEGORIES
+      .filter((c) => c.parent === cat.name && (c.type || 'expense') === type)
+      .map((c) => ({ ...c }));
+    hideUndo();
+    // 顺手记分类没有收支之分，别给它塞 kind
+    const nextKind = type === 'note' ? undefined : (state.editingCatKind || cat.kind || 'expense');
+    const nextIcon = parent ? cat.icon : icon;
+    const keepPasswordForm = cat.passwordForm || (type === 'note' && cat.name === PASSWORD_CAT_NAME)
+      || (type === 'note' && name === PASSWORD_CAT_NAME);
+    await saveCategory({
+      ...cat,
+      name,
+      icon: nextIcon,
+      kind: nextKind,
+      passwordForm: keepPasswordForm || undefined,
+    });
+    if (!parent && before.name !== name && expandedSubcats.has(before.name)) {
+      expandedSubcats.delete(before.name);
+      expandedSubcats.add(name);
+    }
+    if (before.name !== name) {
+      if (parent) {
+        await renameSubcategoryEntries(parent, before.name, name, type);
+      } else {
+        await renameCategoryEntries(before.name, name, type);
+        await renameChildParents(before.name, name, type);
+      }
+    }
+    if (!parent && icon && icon !== before.icon) {
+      for (const kid of kidsBefore) await saveCategory({ ...kid, icon, parent: name });
+    }
+    closeCategoryModal();
+    await renderCategories();
+    showUndo(before.name === name ? '已更新分类' : `已把「${before.name}」改为「${name}」`, async () => {
+      await saveCategory(before);
+      if (before.name !== name) {
+        if (parent) {
+          await renameSubcategoryEntries(parent, name, before.name, type);
+        } else {
+          await renameCategoryEntries(name, before.name, type);
+          await renameChildParents(name, before.name, type);
+        }
+      }
+      for (const kid of kidsBefore) await saveCategory(kid);
+      await renderCategories();
+    });
+    return;
+  }
+
+  // 新增：记下新 id，撤销时把它删掉
+  const type = state.editingCatType || 'expense';
+  const parent = state.editingCatParent || '';
+  const kind = type === 'note' ? undefined : (state.editingCatKind || 'expense');
+  const scope = parent ? subcatsOf(parent, type) : topCatsOfType(type);
+  if (scope.some((c) => c.name === name)) { alert('这个分类名已经有了'); return; }
+
+  const parentCat = parent
+    ? CATEGORIES.find((c) => !c.parent && c.name === parent && (c.type || 'expense') === type)
+    : null;
+
+  const newCat = {
+    name,
+    icon: parent ? (parentCat ? parentCat.icon : '') : icon,
+    keywords: [], // 关键词是底层识别能力，界面上不暴露
+    order: scope.reduce((max, c) => Math.max(max, c.order || 0), 0) + 1,
+    type,
+  };
+  if (parent) newCat.parent = parent;
+  if (type !== 'note') newCat.kind = kind;
+  if (type === 'note' && !parent && name === PASSWORD_CAT_NAME) newCat.passwordForm = true;
+  hideUndo();
+  const newId = await saveCategory(newCat);
+  if (parent) {
+    expandedSubcats.add(parent);
+    setCategoryGroupCollapsed(type === 'note' ? 'note' : (kind || 'expense'), false);
+  }
+  if (!parent) await placeCategoryBeforeOther(newId, type, kind);
+  closeCategoryModal();
+  await renderCategories();
+  showUndo('已添加分类', async () => {
+    await deleteCategory(newId);
+    await renderCategories();
+  });
+}
+
+/* ---------- 8.5 列表行左滑删除 ---------- */
+let rowSwipeSuppress = false; // 拖动结束后紧跟的那次 click 要忽略，免得又打开编辑弹窗
+
+// 按住一条记录往左拖超过 70px 就删掉它（删除后照样有 3 秒撤销）
+function enableSwipeDelete(listSel, findItem, doDelete) {
+  const box = $(listSel);
+  let row = null;
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let dragging = false;
+  let hint = null; // 左滑时露出来的那条红色「删除」
+
+  // 提示条挂在行的父容器上：行往左滑，它留在原位置，正好填满让出来的空白
+  const showHint = (r) => {
+    const parent = r.parentElement;
+    if (!parent) return null;
+    if (getComputedStyle && getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+    const el = document.createElement('div');
+    el.className = 'swipe-hint';
+    el.textContent = '删除';
+    el.style.top = r.offsetTop + 'px';
+    el.style.height = r.offsetHeight + 'px';
+    el.style.width = '0px';
+    parent.appendChild(el);
+    return el;
+  };
+
+  const hideHint = () => {
+    if (hint && hint.remove) hint.remove();
+    hint = null;
+  };
+
+  const clearRow = () => {
+    if (row) {
+      const r = row;
+      r.style.transition = 'transform .18s ease';
+      r.style.transform = '';
+      r.classList.remove('swiping');
+      setTimeout(() => { r.style.transition = ''; }, 220);
+    }
+    row = null;
+    dragging = false;
+    hideHint();
+  };
+
+  box.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button, select, input')) return; // 点在按钮/下拉上不参与滑动
+    const r = e.target.closest('.list-item');
+    if (!r) return;
+    row = r;
+    startX = e.clientX;
+    startY = e.clientY;
+    dx = 0;
+    dragging = false;
+    r.style.transition = 'none';
+  });
+
+  box.addEventListener('pointermove', (e) => {
+    if (!row) return;
+    const mx = e.clientX - startX;
+    const my = e.clientY - startY;
+    if (!dragging) {
+      // 竖着划（或者没划过 12px）就交给页面滚动，不算滑动删除
+      if (Math.abs(mx) < 12 || Math.abs(mx) <= Math.abs(my)) return;
+      dragging = true;
+      row.classList.add('swiping');
+      hint = showHint(row);
+      if (row.setPointerCapture) {
+        try { row.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件没有真实 pointerId，忽略 */ }
+      }
+    }
+    dx = Math.min(0, mx);
+    row.style.transform = `translateX(${dx}px)`;
+    if (hint) {
+      hint.style.width = Math.abs(dx) + 'px';
+      hint.classList.toggle('over', Math.abs(dx) >= 70);
+    }
+  });
+
+  const finish = async () => {
+    if (!row) return;
+    const r = row;
+    const moved = dx;
+    const dragged = dragging;
+    clearRow();
+    if (dragged) {
+      rowSwipeSuppress = true;
+      setTimeout(() => { rowSwipeSuppress = false; }, 60);
+    }
+    if (dragged && moved < -70) {
+      const item = findItem(r);
+      if (item) await doDelete(item);
+    }
+  };
+
+  box.addEventListener('pointerup', finish);
+  box.addEventListener('pointercancel', finish);
+  box.addEventListener('pointerleave', finish);
+}
+
+/* ---------- 8.6 统计页范围切换（明细页不再有「按时间 / 按分类」） ---------- */
+const STATS_RANGE_ORDER = ['today', 'week', 'thisMonth', 'lastMonth'];
+let statsRangeAnimating = false;
+
+function syncSortButtons() {
+  document.querySelectorAll('.sort-switch').forEach((box) => {
+    box.querySelectorAll('.sort-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.range === state.statsRange);
+    });
+  });
+  const dayBtn = $('#stats-day-btn');
+  if (dayBtn) {
+    dayBtn.textContent = state.statsRange === 'day' && state.statsDay
+      ? fmtRangeCompact(state.statsDay, state.statsEndDay || state.statsDay)
+      : '选择日期';
+  }
+}
+
+document.querySelectorAll('.sort-switch').forEach((box) => {
+  box.addEventListener('click', (e) => {
+    const btn = e.target.closest('.sort-btn');
+    if (!btn) return;
+    if (btn.dataset.range === 'day') {
+      openStatsDateSheet();
+      return;
+    }
+    const fromIdx = STATS_RANGE_ORDER.indexOf(state.statsRange);
+    const toIdx = STATS_RANGE_ORDER.indexOf(btn.dataset.range);
+    changeStatsRange(btn.dataset.range, {
+      animate: true,
+      direction: toIdx >= fromIdx ? 1 : -1,
+    });
+  });
+});
+
+function statsSwipeSurfaces() {
+  return [$('.stat-card'), ...document.querySelectorAll('#page-stats .stat-section')]
+    .filter((el) => el && getComputedStyle(el).display !== 'none');
+}
+
+async function applyStatsRange(nextRange) {
+  state.statsRange = nextRange;
+  state.statsDay = 0;
+  state.statsEndDay = 0;
+  await renderStats();
+  syncSortButtons();
+}
+
+function changeStatsRange(nextRange, { animate = false, direction = 1 } = {}) {
+  if (!STATS_RANGE_ORDER.includes(nextRange) || nextRange === state.statsRange) return;
+  if (statsRangeAnimating) return;
+  const reduceMotion = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!animate || reduceMotion) {
+    applyStatsRange(nextRange);
+    return;
+  }
+
+  statsRangeAnimating = true;
+  applyStatsRange(nextRange).then(() => {
+    const nextSurfaces = statsSwipeSurfaces();
+    nextSurfaces.forEach((el) => {
+      el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
+    });
+    setTimeout(() => {
+      nextSurfaces.forEach((el) => el.classList.remove('subtab-enter-right', 'subtab-enter-left'));
+      statsRangeAnimating = false;
+    }, 140);
+  }).catch(() => {
+    statsRangeAnimating = false;
+  });
+}
+
+/* ---------- 8.7 明细页筛选：类型（一级）+ 时间 / 分类（筛选面板） ---------- */
+const LOCAL_DAY_MS = 86400000;
+
+// 类型分段：支出 / 收入 / 顺手记
+const DETAIL_TYPE_ORDER = ['expense', 'income', 'notes'];
+let detailTypeAnimating = false;
+
+$('#type-switch').addEventListener('click', (e) => {
+  const btn = e.target.closest('.type-btn');
+  if (!btn) return;
+  const fromIdx = DETAIL_TYPE_ORDER.indexOf(state.detailType);
+  const toIdx = DETAIL_TYPE_ORDER.indexOf(btn.dataset.type);
+  changeDetailType(btn.dataset.type, {
+    animate: true,
+    direction: toIdx >= fromIdx ? 1 : -1,
+  });
+});
+
+function syncTypeButtons() {
+  document.querySelectorAll('#type-switch .type-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.type === state.detailType);
+  });
+}
+
+function detailSwipeSurfaces() {
+  return ['#detail-list', '#detail-empty']
+    .map((sel) => $(sel))
+    .filter((el) => el && getComputedStyle(el).display !== 'none');
+}
+
+async function applyDetailType(nextType) {
+  state.detailSearch = '';
+  state.detailType = nextType;
+  state.detailTypeManual = true; // 手动选过就以他为准，别再被"最近一条记录"带跑
+  prefs.setValue('detail-type', nextType);
+  // 换类型后，原来选的分类可能不属于这一组（比如餐饮 → 收入），自动回到「全部分类」
+  if (state.detailCategory && !detailCatsForType().some((c) => c.name === state.detailCategory)) {
+    state.detailCategory = '';
+    state.detailSearch = '';
+    prefs.setValue('detail-category', '');
+  }
+  syncTypeButtons();
+  await renderDetail();
+  window.scrollTo({ top: 0 });
+}
+
+function changeDetailType(nextType, { animate = false, direction = 1 } = {}) {
+  if (!DETAIL_TYPE_ORDER.includes(nextType) || nextType === state.detailType) return;
+  if (detailTypeAnimating) return;
+  const reduceMotion = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!animate || reduceMotion) {
+    applyDetailType(nextType);
+    return;
+  }
+
+  detailTypeAnimating = true;
+  applyDetailType(nextType).then(() => {
+    const nextSurfaces = detailSwipeSurfaces();
+    nextSurfaces.forEach((el) => {
+      el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
+    });
+    setTimeout(() => {
+      nextSurfaces.forEach((el) => el.classList.remove('subtab-enter-right', 'subtab-enter-left'));
+      detailTypeAnimating = false;
+    }, 140);
+  }).catch(() => {
+    detailTypeAnimating = false;
+  });
+}
+
+// 当前类型对应的分类（支出 / 收入 / 顺手记）
+function detailCatsForType() {
+  return state.detailType === 'notes' ? topCatsOfType('note') : topCatsOfKind(state.detailType);
+}
+
+// 具体某天的短标签；跨年时带年份
+function fmtDayShort(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  return d.getFullYear() === now.getFullYear()
+    ? `${d.getMonth() + 1}月${d.getDate()}日`
+    : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function fmtMonthDayCompact(ts) {
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function fmtRangeShort(start, end) {
+  if (!end || dayKey(start) === dayKey(end)) return fmtDayShort(start);
+  return `${fmtDayShort(start)}—${fmtDayShort(end)}`;
+}
+
+function fmtRangeCompact(start, end) {
+  if (!end || dayKey(start) === dayKey(end)) return fmtMonthDayCompact(start);
+  const a = new Date(start);
+  const b = new Date(end);
+  if (a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth()) {
+    return `${a.getMonth() + 1}/${a.getDate()}–${b.getDate()}`;
+  }
+  return `${fmtMonthDayCompact(start)}–${fmtMonthDayCompact(end)}`;
+}
+
+// 筛选入口上直接写清当前状态：本月 / 11月3日 · 餐饮
+function syncDetailFilterLabel() {
+  const el = $('#detail-filter-label');
+  if (!el) return;
+  let time = Core.RANGE_LABELS[state.detailRange] || '全部';
+  if (state.detailRange === 'day' && state.detailDay) {
+    time = fmtRangeShort(state.detailDay, state.detailEndDay || state.detailDay);
+  }
+  el.textContent = state.detailCategory ? `${time} · ${state.detailCategory}` : time;
+  const btn = $('#detail-filter-btn');
+  if (btn) btn.classList.toggle('active', state.detailRange !== 'all' || !!state.detailCategory);
+}
+
+// 今天 / 昨天 本质上也是"某一天"，这里统一算成高亮哪个 chip
+function activeTimeChip() {
+  if (state.detailRange !== 'day') return state.detailRange;
+  if (state.detailEndDay && dayKey(state.detailEndDay) !== dayKey(state.detailDay)) return 'pick';
+  const off = Math.round((dayKey(Date.now()) - state.detailDay) / LOCAL_DAY_MS);
+  if (off === 0) return 'today';
+  if (off === 1) return 'yesterday';
+  return 'pick';
+}
+
+function syncFilterSheet() {
+  const active = activeTimeChip();
+  document.querySelectorAll('#filter-time-chips .filter-chip').forEach((b) => {
+    b.classList.toggle('active', b.dataset.range === active);
+  });
+  const pick = $('#filter-pick-date');
+  if (pick) {
+    pick.textContent = active === 'pick' && state.detailDay
+      ? fmtRangeShort(state.detailDay, state.detailEndDay || state.detailDay)
+      : '选择日期…';
+  }
+
+  const box = $('#filter-cat-chips');
+  if (!box) return;
+  box.innerHTML = '';
+  const mk = (name, label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'filter-chip';
+    b.dataset.cat = name;
+    b.textContent = label;
+    b.classList.toggle('active', (state.detailCategory || '') === name);
+    box.appendChild(b);
+  };
+  mk('', '全部分类');
+  detailCatsForType().forEach((c) => mk(c.name, `${c.icon} ${c.name}`));
+}
+
+function setDetailFilter(patch) {
+  if (patch.range !== undefined) state.detailRange = patch.range;
+  if (patch.day !== undefined) {
+    state.detailDay = patch.day;
+    state.detailEndDay = patch.endDay !== undefined ? patch.endDay : patch.day;
+  } else if (patch.endDay !== undefined) {
+    state.detailEndDay = patch.endDay;
+  }
+  if (patch.category !== undefined) {
+    if (patch.category !== state.detailCategory) state.detailSearch = '';
+    state.detailCategory = patch.category;
+  }
+  if (state.detailRange !== 'day') {
+    state.detailDay = 0;
+    state.detailEndDay = 0;
+  } else {
+    if (!state.detailEndDay) state.detailEndDay = state.detailDay;
+    if (state.detailEndDay < state.detailDay) {
+      [state.detailDay, state.detailEndDay] = [state.detailEndDay, state.detailDay];
+    }
+  }
+  saveFilterPref('detail', state.detailRange);
+  prefs.setValue('detail-day', state.detailDay || '');
+  prefs.setValue('detail-end-day', state.detailEndDay || '');
+  prefs.setValue('detail-category', state.detailCategory || '');
+  syncDetailFilterLabel();
+  syncFilterSheet();
+  renderDetail();
+}
+
+function closeFilterSheet() {
+  $('#range-sheet').classList.add('hidden');
+}
+
+$('#detail-filter-btn').addEventListener('click', () => {
+  syncFilterSheet();
+  $('#range-sheet').classList.remove('hidden');
+});
+
+let noteSearchRenderTimer = 0;
+function resetDetailSearch() {
+  state.detailSearch = '';
+  const input = $('#detail-search-input');
+  const clear = $('#detail-search-clear');
+  if (input) input.value = '';
+  if (clear) clear.classList.add('hidden');
+  renderDetail();
+}
+
+$('#detail-search-input').addEventListener('input', (e) => {
+  state.detailSearch = e.target.value;
+  $('#detail-search-clear').classList.toggle('hidden', !state.detailSearch);
+  clearTimeout(noteSearchRenderTimer);
+  noteSearchRenderTimer = setTimeout(renderDetail, 80);
+});
+
+$('#detail-search-clear').addEventListener('click', resetDetailSearch);
+$('#detail-list').addEventListener('click', (e) => {
+  if (!e.target.closest('[data-clear-detail-search]')) return;
+  resetDetailSearch();
+});
+
+$('#range-sheet').addEventListener('click', (e) => {
+  if (e.target === $('#range-sheet')) closeFilterSheet(); // 点空白处关掉
+});
+
+$('#filter-time-chips').addEventListener('click', (e) => {
+  const btn = e.target.closest('.filter-chip');
+  if (!btn) return;
+  const r = btn.dataset.range;
+  if (r === 'today') { setDetailFilter({ range: 'day', day: dayKey(Date.now()) }); return; }
+  if (r === 'yesterday') { setDetailFilter({ range: 'day', day: dayKey(Date.now()) - LOCAL_DAY_MS }); return; }
+  if (r === 'pick') { openDateSheet(); return; }
+  setDetailFilter({ range: r });
+});
+
+$('#filter-cat-chips').addEventListener('click', (e) => {
+  const btn = e.target.closest('.filter-chip');
+  if (!btn) return;
+  setDetailFilter({ category: btn.dataset.cat || '' });
+});
+
+$('#filter-close').addEventListener('click', closeFilterSheet);
+$('#filter-reset').addEventListener('click', () => {
+  setDetailFilter({ range: 'all', category: '' });
+});
+
+/* —— 选择日期区间：第一次点开始，第二次点结束 —— */
+const calState = { year: 0, month: 0, start: 0, end: 0 };
+let dateSheetFromFilter = false;
+let dateSheetMode = 'detail'; // 'detail' | 'stats' | 'record'
+let calDraftTouched = false;
+
+function openDateSheet() {
+  dateSheetMode = 'detail';
+  // 日历是从筛选面板里打开的：先把下面那层收起来，避免两个弹层叠在一起看不清
+  dateSheetFromFilter = !$('#range-sheet').classList.contains('hidden');
+  if (dateSheetFromFilter) $('#range-sheet').classList.add('hidden');
+  const base = state.detailRange === 'day' && state.detailDay ? new Date(state.detailDay) : new Date();
+  calState.start = state.detailRange === 'day' ? state.detailDay : 0;
+  calState.end = state.detailRange === 'day' ? (state.detailEndDay || state.detailDay) : 0;
+  calDraftTouched = false;
+  calState.year = base.getFullYear();
+  calState.month = base.getMonth();
+  renderCalendar();
+  $('#date-sheet').classList.remove('hidden');
+}
+
+function openStatsDateSheet() {
+  dateSheetMode = 'stats';
+  dateSheetFromFilter = false;
+  const base = state.statsRange === 'day' && state.statsDay ? new Date(state.statsDay) : new Date();
+  calState.start = state.statsRange === 'day' ? state.statsDay : 0;
+  calState.end = state.statsRange === 'day' ? (state.statsEndDay || state.statsDay) : 0;
+  calDraftTouched = false;
+  calState.year = base.getFullYear();
+  calState.month = base.getMonth();
+  renderCalendar();
+  $('#date-sheet').classList.remove('hidden');
+}
+
+function openRecordDateSheet() {
+  dismissKeyboard();
+  dateSheetMode = 'record';
+  dateSheetFromFilter = false;
+  const selected = state.recordDate || dayKey(Date.now());
+  const base = new Date(selected);
+  calState.start = selected;
+  calState.end = selected;
+  calDraftTouched = false;
+  calState.year = base.getFullYear();
+  calState.month = base.getMonth();
+  renderCalendar();
+  $('#date-sheet').classList.remove('hidden');
+}
+
+function openEditDateSheet() {
+  dismissKeyboard();
+  dateSheetMode = 'edit';
+  dateSheetFromFilter = false;
+  const selected = state.editDate || dayKey(Date.now());
+  const base = new Date(selected);
+  calState.start = selected;
+  calState.end = selected;
+  calDraftTouched = false;
+  calState.year = base.getFullYear();
+  calState.month = base.getMonth();
+  renderCalendar();
+  $('#date-sheet').classList.remove('hidden');
+}
+
+function closeDateSheet() {
+  $('#date-sheet').classList.add('hidden');
+  if (dateSheetFromFilter) $('#range-sheet').classList.remove('hidden');
+  dateSheetFromFilter = false;
+}
+
+function applyCalendarRange(start, end) {
+  const a = dayKey(start);
+  const b = dayKey(end || start);
+  const from = Math.min(a, b);
+  const to = Math.max(a, b);
+  if (dateSheetMode === 'edit') {
+    state.editDate = from;
+    closeDateSheet();
+    syncEditDateRows();
+    return;
+  }
+  if (dateSheetMode === 'record') {
+    state.recordDate = from;
+    closeDateSheet();
+    syncRecordDateRow();
+    return;
+  }
+  if (dateSheetMode === 'stats') {
+    state.statsRange = 'day';
+    state.statsDay = from;
+    state.statsEndDay = to;
+    closeDateSheet();
+    syncSortButtons();
+    renderStats();
+    return;
+  }
+  setDetailFilter({ range: 'day', day: from, endDay: to });
+  closeDateSheet();
+}
+
+function pickCalendarDay(ts) {
+  if (dateSheetMode === 'record' || dateSheetMode === 'edit') {
+    calState.start = ts;
+    calState.end = ts;
+    calDraftTouched = true;
+    renderCalendar();
+    return;
+  }
+  if (!calDraftTouched || (calState.start && calState.end)) {
+    calState.start = ts;
+    calState.end = 0;
+  } else {
+    const from = Math.min(calState.start, ts);
+    const to = Math.max(calState.start, ts);
+    calState.start = from;
+    calState.end = to;
+  }
+  calDraftTouched = true;
+  renderCalendar();
+}
+
+function syncCalendarSelection() {
+  const title = $('#date-sheet-title');
+  const ok = $('#cal-confirm');
+  if (!title || !ok) return;
+  if (dateSheetMode === 'record' || dateSheetMode === 'edit') {
+    const prefix = dateSheetMode === 'edit' ? '修改日期' : '记录日期';
+    title.textContent = calState.start ? `${prefix} · ${fmtDayShort(calState.start)}` : `选择${prefix}`;
+    ok.disabled = !calState.start;
+    ok.textContent = '确定';
+    return;
+  }
+  if (!calState.start) {
+    title.textContent = '选择开始日期';
+    ok.disabled = true;
+    ok.textContent = '确定';
+    return;
+  }
+  if (!calState.end) {
+    title.textContent = `${fmtDayShort(calState.start)} · 再选结束日期`;
+    ok.disabled = false;
+    ok.textContent = '确定';
+    return;
+  }
+  title.textContent = fmtRangeShort(calState.start, calState.end);
+  ok.disabled = false;
+  ok.textContent = '确定';
+}
+
+function renderCalendar() {
+  const y = calState.year;
+  const m = calState.month;
+  $('#cal-title').textContent = `${y}年${m + 1}月`;
+  const grid = $('#cal-grid');
+  grid.innerHTML = '';
+  const first = new Date(y, m, 1);
+  const offset = (first.getDay() + 6) % 7; // 周一 = 第一列
+  const total = new Date(y, m + 1, 0).getDate();
+  const nowKey = dayKey(Date.now());
+  for (let i = 0; i < offset; i++) {
+    const pad = document.createElement('span');
+    pad.className = 'cal-blank';
+    grid.appendChild(pad);
+  }
+  for (let d = 1; d <= total; d++) {
+    const ts = new Date(y, m, d).getTime();
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cal-day';
+    b.dataset.day = String(ts);
+    b.textContent = String(d);
+    if (ts === nowKey) b.classList.add('today');
+    const rangeEnd = calState.end || calState.start;
+    if (calState.start && ts >= calState.start && ts <= rangeEnd) b.classList.add('in-range');
+    if (ts === calState.start || (calState.end && ts === calState.end)) b.classList.add('sel');
+    if (ts > nowKey) b.disabled = true;
+    grid.appendChild(b);
+  }
+  syncCalendarSelection();
+}
+
+$('#cal-grid').addEventListener('click', (e) => {
+  const b = e.target.closest('.cal-day');
+  if (!b || b.disabled) return;
+  pickCalendarDay(Number(b.dataset.day));
+});
+
+$('#cal-prev').addEventListener('click', () => {
+  calState.month -= 1;
+  if (calState.month < 0) { calState.month = 11; calState.year -= 1; }
+  renderCalendar();
+});
+
+$('#cal-next').addEventListener('click', () => {
+  calState.month += 1;
+  if (calState.month > 11) { calState.month = 0; calState.year += 1; }
+  renderCalendar();
+});
+
+$('#cal-cancel').addEventListener('click', closeDateSheet);
+$('#cal-confirm').addEventListener('click', () => {
+  if (!calState.start) return;
+  applyCalendarRange(calState.start, calState.end || calState.start);
+});
+$('#cal-today').addEventListener('click', () => {
+  const today = dayKey(Date.now());
+  calState.start = today;
+  calState.end = today;
+  calDraftTouched = true;
+  applyCalendarRange(today, today);
+});
+$('#date-sheet').addEventListener('click', (e) => {
+  if (e.target === $('#date-sheet')) closeDateSheet();
+});
+
+/* ---------- 8.8 提醒时间面板（三列滚轮） ----------
+ * 不用系统的 datetime-local：iOS 上它文字居中、高度和别的输入框不一样，
+ * 弹出的日历 + 还原/✓ 也跟应用不是一套视觉。
+ * 这里用的是移动端最常见的"滚轮"：日期 / 时 / 分 三列，上下滑动，中间高亮格就是选中的。
+ * （GitHub 上 rolldate / iosSelect 这类库的核心就是 CSS scroll-snap，这里不引依赖，自己写。） */
+const REMIND_DAY_COUNT = 14;
+const WHEEL_ITEM_H = 40;
+const REMIND_MINUTES = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
+let remindDraft = { dayOffset: 1, hour: 9, minute: 0 };
+
+function remindDayLabel(offset) {
+  if (offset === 0) return '今天';
+  if (offset === 1) return '明天';
+  if (offset === 2) return '后天';
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return `${d.getMonth() + 1}/${d.getDate()} 周${'日一二三四五六'[d.getDay()]}`;
+}
+
+function remindTsOf(draft) {
+  const d = new Date();
+  d.setDate(d.getDate() + draft.dayOffset);
+  d.setHours(draft.hour, draft.minute, 0, 0);
+  return d.getTime();
+}
+
+// 打开面板时，把当前值（没设过就用"下一个整点"）拆成 天/时/分
+function remindDraftFromValue() {
+  const ts = fromLocalInput($('#note-remind').value);
+  const d = ts ? new Date(ts) : new Date(Date.now() + 3600000);
+  // 秒一律抹掉；分钟按 5 分钟取整（滚轮只有 5 分钟一档）。
+  // setMinutes(60) 会自动进位到下一个小时，不用自己算。
+  d.setSeconds(0, 0);
+  d.setMinutes(Math.round(d.getMinutes() / 5) * 5);
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const offset = Math.round((dayKey(d.getTime()) - start.getTime()) / 86400000);
+  const minute = REMIND_MINUTES.indexOf(d.getMinutes());
+  return {
+    dayOffset: Math.max(0, Math.min(REMIND_DAY_COUNT - 1, offset)),
+    hour: d.getHours(),
+    minute: minute >= 0 ? d.getMinutes() : 0,
+  };
+}
+
+function clampIndex(i, max) {
+  const n = isNaN(i) ? 0 : i;
+  return Math.max(0, Math.min(max, n));
+}
+
+function markWheelActive(col, index) {
+  Array.prototype.forEach.call(col.children, (c, i) => {
+    c.classList.toggle('active', i === index);
+  });
+}
+
+// 铺一列滚轮，并滚到指定位置（scrollTop = 序号 × 行高，配合 padding 正好居中）
+function renderWheelCol(col, labels, index) {
+  col.innerHTML = '';
+  labels.forEach((label) => {
+    const item = document.createElement('div');
+    item.className = 'wheel-item';
+    item.textContent = label;
+    col.appendChild(item);
+  });
+  col.scrollTop = index * WHEEL_ITEM_H;
+  markWheelActive(col, index);
+}
+
+// 确定按钮上直接写清楚"会设成几点"，省得再回头确认
+function syncRemindOk() {
+  const ok = $('#remind-sheet-ok');
+  if (ok) ok.textContent = `确定 · ${Core.fmtRemind(remindTsOf(remindDraft))}`;
+}
+
+function renderRemindSheet() {
+  renderWheelCol($('#remind-days'),
+    Array.from({ length: REMIND_DAY_COUNT }, (_, i) => remindDayLabel(i)),
+    remindDraft.dayOffset);
+  renderWheelCol($('#remind-hours'),
+    Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0')),
+    remindDraft.hour);
+  renderWheelCol($('#remind-minutes'),
+    REMIND_MINUTES.map((m) => String(m).padStart(2, '0')),
+    Math.max(0, REMIND_MINUTES.indexOf(remindDraft.minute)));
+  syncRemindOk();
+}
+
+// 手指停下后把三列当前停在中间的那一格读回来
+function readRemindWheels() {
+  const days = $('#remind-days');
+  const hours = $('#remind-hours');
+  const minutes = $('#remind-minutes');
+  if (!days || !hours || !minutes) return;
+  const di = clampIndex(Math.round((days.scrollTop || 0) / WHEEL_ITEM_H), REMIND_DAY_COUNT - 1);
+  const hi = clampIndex(Math.round((hours.scrollTop || 0) / WHEEL_ITEM_H), 23);
+  const mi = clampIndex(Math.round((minutes.scrollTop || 0) / WHEEL_ITEM_H), REMIND_MINUTES.length - 1);
+  remindDraft = { dayOffset: di, hour: hi, minute: REMIND_MINUTES[mi] };
+  markWheelActive(days, di);
+  markWheelActive(hours, hi);
+  markWheelActive(minutes, mi);
+  syncRemindOk();
+}
+
+['#remind-days', '#remind-hours', '#remind-minutes'].forEach((sel) => {
+  const el = $(sel);
+  if (el && typeof el.addEventListener === 'function') el.addEventListener('scroll', readRemindWheels, { passive: true });
+});
+
+function openRemindSheet() {
+  dismissKeyboard(); // 键盘和面板别同时占着屏幕
+  remindDraft = remindDraftFromValue();
+  // 必须**先**把面板显示出来再铺滚轮：
+  // 元素还在 display:none 时设 scrollTop 是无效的（没有布局，值会被丢掉），
+  // 结果就是滚轮停在 0 号位、和确定按钮上写的对不上（真机上就这么错了一版）。
+  $('#remind-sheet').classList.remove('hidden');
+  renderRemindSheet();
+}
+
+function closeRemindSheet() {
+  $('#remind-sheet').classList.add('hidden');
+}
+
+// 面板上的快捷按钮：点完直接设好并关掉（最常用的是这几个）
+$('#remind-sheet-quick').addEventListener('click', (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const d = new Date();
+  if (btn.dataset.min) {
+    d.setTime(Date.now() + Number(btn.dataset.min) * 60000);
+  } else if (btn.dataset.today) {
+    d.setHours(Number(btn.dataset.today), 0, 0, 0);
+  } else if (btn.dataset.tomorrow) {
+    d.setDate(d.getDate() + 1);
+    d.setHours(Number(btn.dataset.tomorrow), 0, 0, 0);
+  }
+  setRemindValue(d.getTime());
+  closeRemindSheet();
+});
+
+$('#remind-sheet-ok').addEventListener('click', () => {
+  setRemindValue(remindTsOf(remindDraft));
+  closeRemindSheet();
+});
+$('#remind-sheet-clear').addEventListener('click', () => {
+  setRemindValue(0);
+  closeRemindSheet();
+});
+$('#remind-sheet-cancel').addEventListener('click', closeRemindSheet);
+$('#remind-sheet').addEventListener('click', (e) => {
+  if (e.target === $('#remind-sheet')) closeRemindSheet(); // 点空白处关掉
+});
+
+// 点分组标题折叠 / 展开（状态会记在本机，刷新后还在）
+$('#detail-list').addEventListener('click', (e) => {
+  const head = e.target.closest('.cat-group-head');
+  if (!head) return;
+  const block = head.closest('.cat-group-block');
+  if (!block) return;
+  block.classList.toggle('collapsed', toggleGroupCollapsed(block.dataset.groupKey));
+});
+
+/* ---------- 9. Tab 切换 ---------- */
+const PAGE_RENDERERS = {
+  'page-detail': () => renderDetail(),
+  'page-stats': () => renderStats(),
+  'page-mine': () => renderMine(),
+};
+
+function switchTab(pageId) {
+  // 统计页每次进入都默认看「今日」，不沿用上一次选择
+  if (pageId === 'page-stats') {
+    state.statsRange = 'today';
+    state.statsDay = 0;
+    state.statsEndDay = 0;
+    syncSortButtons();
+  }
+  document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.page === pageId));
+  document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === pageId));
+  if (pageId === 'page-record') {
+    requestAnimationFrame(() => syncRecordCarouselLayout(false));
+  }
+  const render = PAGE_RENDERERS[pageId];
+  // 渲染出错也要说出来，不能让页面静静地空着（空着最容易被当成"数据没了"）
+  if (render) {
+    Promise.resolve()
+      .then(render)
+      .catch((err) => {
+        console.error('渲染 ' + pageId + ' 失败', err);
+        showFatal('渲染 ' + pageId + ' 失败 —— 请把这段发给我：\n' + errDetail(err));
+      });
+  }
+
+}
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.page));
+});
+
+// 冷启动（浏览器重新加载文档）时固定回到「记录 → 支出」。
+// 普通热启动和 bfcache 恢复不调用这个函数，保留用户离开时的页面和子分类。
+function returnToRecordExpense() {
+  if (state.cardKind) closeCard();
+  state.recordGroup = 'expense';
+  syncRecordGroup();
+  syncRecordCarouselLayout(false);
+  switchTab('page-record');
+  try { window.scrollTo(0, 0); } catch (err) { /* 忽略 */ }
+}
+
+/* ---------- 9.1 统计页 ---------- */
+async function renderStats() {
+  if (state.statsRange === 'day' && !state.statsDay) state.statsRange = 'today';
+  if (state.statsRange === 'day' && !state.statsEndDay) state.statsEndDay = state.statsDay;
+  const [records, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+  const customRange = state.statsRange === 'day'
+    ? { from: state.statsDay, to: state.statsEndDay || state.statsDay }
+    : undefined;
+  const rangeNow = customRange;
+  const singleDay = state.statsRange === 'today'
+    || (state.statsRange === 'day' && dayKey(state.statsDay) === dayKey(state.statsEndDay || state.statsDay));
+  const s = Core.summarize(records, state.statsRange, rangeNow);
+
+  const rangeText = state.statsRange === 'day'
+    ? (singleDay ? fmtDayShort(state.statsDay) : '区间')
+    : (Core.RANGE_LABELS[state.statsRange] || '');
+  $('#stat-label').textContent = `${rangeText}支出`;
+  $('#stat-label-income').textContent = `${rangeText}收入`;
+  $('#stat-expense').textContent = `¥${fmtAmount(s.expenseTotal)}`;
+  $('#stat-income').textContent = `¥${fmtAmount(s.incomeTotal)}`;
+  // 负数写成 -¥12 而不是 ¥-12
+  $('#stat-balance').textContent = `${s.balance < 0 ? '-' : ''}¥${fmtAmount(Math.abs(s.balance))}`;
+  // 顺手记没有金额可算，但"记了多少条"还是有人想知道，放一行就够，不做图表
+  const noteCount = notes.filter((n) => inRange(n.date, state.statsRange, rangeNow)).length;
+  $('#stat-note-count').textContent = state.statsRange === 'day' && !singleDay
+    ? `${fmtRangeShort(state.statsDay, state.statsEndDay)} · 顺手记 ${noteCount} 条`
+    : `顺手记 ${noteCount} 条`;
+
+  const isIncome = state.statsCatType === 'income';
+  const total = isIncome ? s.incomeTotal : s.expenseTotal;
+  $('#stat-cats-title').textContent = isIncome ? '从哪来' : '花在哪';
+  $('#stat-cats-total').textContent = total > 0 ? `共 ¥${fmtAmount(total)}` : '';
+  syncStatsCatSwitch();
+  syncSortButtons();
+  renderStatCats(isIncome ? s.byCategoryIncome : s.byCategory, isIncome ? 'income' : 'expense');
+  $('#stat-days-section').classList.toggle('hidden', singleDay);
+  renderStatDays(s.byDay);
+}
+
+function syncStatsCatSwitch() {
+  document.querySelectorAll('#stat-cat-switch .type-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.statType === state.statsCatType);
+  });
+}
+
+$('#stat-cat-switch').addEventListener('click', (e) => {
+  const btn = e.target.closest('.type-btn');
+  if (!btn) return;
+  state.statsCatType = btn.dataset.statType;
+  prefs.setValue('stats-cat-type', state.statsCatType);
+  renderStats();
+});
+
+const STAT_COLORS = ['--chart-1', '--chart-2', '--chart-3', '--chart-4', '--chart-5', '--chart-6'];
+
+function statCatOf(name, isIncome) {
+  return topCatsOfKind(isIncome ? 'income' : 'expense').find((x) => x.name === name)
+    || { name: name || '未分类', icon: '📦' };
+}
+
+function renderStatCats(list, type) {
+  const isIncome = type === 'income';
+  const box = $('#stat-cats');
+  box.innerHTML = '';
+  const hasData = list.length > 0;
+  const pageIp = $('#stats-page-ip');
+  if (pageIp) pageIp.classList.toggle('hidden', !hasData);
+  box.classList.toggle('hidden', !hasData);
+  $('#stat-cats-empty').classList.toggle('hidden', hasData);
+  const emptyCat = $('#stat-cats-empty-cat');
+  if (emptyCat && !hasData) {
+    emptyCat.src = isIncome
+      ? './icons/xiaoke-ip-think.png'
+      : './icons/xiaoke-ip-sleep.png';
+  }
+  $('#stat-cats-empty-text').textContent = isIncome ? '这个范围里还没有收入' : '这个范围里还没有支出';
+  if (!hasData) return;
+
+  // 超过 6 块会看不出区别：前 5 个 + 其他（和已确认的方案一致）
+  let items = list.slice();
+  if (items.length > 6) {
+    const rest = items.slice(5);
+    items = items.slice(0, 5).concat([{
+      name: '其他',
+      amount: rest.reduce((s, c) => s + c.amount, 0),
+      ratio: rest.reduce((s, c) => s + c.ratio, 0),
+      isOther: true,
+    }]);
+  }
+
+  const total = items.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  // 收入从薄荷绿起、支出从深玫瑰起：同一套图，两种口径一眼能分
+  const colors = isIncome
+    ? ['--chart-2', '--chart-1', '--chart-3', '--chart-4', '--chart-5', '--chart-6']
+    : STAT_COLORS;
+
+  let acc = 0;
+  const stops = total > 0
+    ? items.map((c, i) => {
+      const start = acc * 100;
+      acc += c.ratio;
+      const end = i === items.length - 1 ? 100 : acc * 100;
+      return `var(${colors[i % colors.length]}) ${start.toFixed(2)}% ${end.toFixed(2)}%`;
+    }).join(', ')
+    : 'var(--sink) 0% 100%';
+
+  const wrap = document.createElement('div');
+  wrap.className = 'stat-chart';
+  wrap.innerHTML = `
+    <div class="stat-donut" style="background: conic-gradient(${stops})">
+      <div class="stat-donut-hole">
+        <span>${isIncome ? '收入' : '支出'}</span>
+        <b>¥${fmtAmount(total)}</b>
+      </div>
+    </div>
+    <div class="stat-legend"></div>`;
+  const legend = wrap.querySelector('.stat-legend');
+
+  items.forEach((c, i) => {
+    const cat = c.isOther ? { name: '其他', icon: '⋯' } : statCatOf(c.name, isIncome);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'stat-legend-row' + (c.isOther ? ' other' : '');
+    row.innerHTML = `
+      <span class="stat-legend-dot" style="background: var(${colors[i % colors.length]})"></span>
+      <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
+      <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
+      <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
+    // 点图例跳到明细，并真正筛出这一分类（时间范围沿用统计页当前选的范围）
+    if (!c.isOther) {
+      row.addEventListener('click', () => {
+        state.detailType = isIncome ? 'income' : 'expense';
+        state.detailTypeManual = true;
+        prefs.setValue('detail-type', state.detailType);
+        if (state.statsRange === 'today') {
+          state.detailRange = 'day';
+          state.detailDay = dayKey(Date.now());
+        } else if (state.statsRange === 'day') {
+          state.detailRange = 'day';
+          state.detailDay = state.statsDay;
+          state.detailEndDay = state.statsEndDay || state.statsDay;
+        } else {
+          state.detailRange = state.statsRange;
+          state.detailDay = 0;
+        }
+        state.detailCategory = c.name;
+        saveFilterPref('detail', state.detailRange);
+        prefs.setValue('detail-day', state.detailDay || '');
+        prefs.setValue('detail-end-day', state.detailEndDay || '');
+        prefs.setValue('detail-category', c.name);
+        syncTypeButtons();
+        syncDetailFilterLabel();
+        syncFilterSheet();
+        switchTab('page-detail');
+      });
+    }
+    legend.appendChild(row);
+  });
+  box.appendChild(wrap);
+}
+
+function renderStatDays(days) {
+  const box = $('#stat-days');
+  const footer = $('#stat-days-footer');
+  box.innerHTML = '';
+  footer.innerHTML = '';
+  if (!days.length) return;
+
+  const max = days.reduce((m, d) => Math.max(m, d.expense || 0), 0);
+  days.forEach((d) => {
+    const col = document.createElement('div');
+    col.className = 'stat-day-col';
+    col.title = `${fmtDayLabel(d.day)}：¥${fmtAmount(d.expense)}`;
+    const bar = document.createElement('div');
+    bar.className = 'stat-day-bar' + (d.expense > 0 ? '' : ' zero');
+    // 有花的按比例给高度，没花的留 2% 当刻度，免得整行看着是空的
+    bar.style.height = `${max > 0 && d.expense > 0 ? Math.max(6, Math.round((d.expense / max) * 100)) : 2}%`;
+    col.appendChild(bar);
+    box.appendChild(col);
+  });
+
+  const first = new Date(days[0].day);
+  const last = new Date(days[days.length - 1].day);
+  const label = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+  const left = document.createElement('span');
+  left.textContent = label(first);
+  const right = document.createElement('span');
+  right.textContent = `共 ${days.length} 天 · 最高 ¥${fmtAmount(max)}`;
+  footer.appendChild(left);
+  footer.appendChild(right);
+}
+
+/* ---------- 9.2 我的页 ---------- */
+
+/* ---------- 9.25 提醒：到点弹提示 ----------
+ * 现实的限制：**页面被完全关掉之后没法提醒**，浏览器不给网页这个能力。
+ * 页面开着（哪怕切到别的标签）就能响。
+ * 做法：每 30 秒查一次，到点的条目弹顶部横幅，顺便发一条系统通知（如果用户允许）。
+ */
+let remindQueue = [];
+let remindTimer = null;
+
+function showRemindBanner(items) {
+  remindQueue = items.slice();
+  renderRemindBanner();
+}
+
+function renderRemindBanner() {
+  const el = $('#remind-banner');
+  const n = remindQueue[0];
+  if (!n) { el.classList.add('hidden'); return; }
+  $('#remind-title').textContent = remindQueue.length > 1
+    ? `提醒 · 还有 ${remindQueue.length - 1} 条`
+    : '提醒';
+  $('#remind-text').textContent = (n.remark ? n.remark + '：' : '') + n.text;
+  el.classList.remove('hidden');
+}
+
+function notifySystem(items) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  items.forEach((n) => {
+    try {
+      new Notification('小可秒记 · 提醒', {
+        body: (n.remark ? n.remark + '：' : '') + n.text,
+        tag: 'miaojia-' + n.id,
+      });
+    } catch (err) {
+      console.warn('系统通知发不出去', err);
+    }
+  });
+}
+
+// 查一遍有没有到点的。到点的立刻标记成"已弹过"，所以刷新页面也不会重复弹
+async function checkReminders() {
+  try {
+    const notes = await dbGetAll('notes');
+    const due = Core.dueReminders(notes, Date.now());
+    if (!due.length) return;
+    for (const n of due) await dbPut('notes', { ...n, remindDone: true });
+    showRemindBanner(due);
+    notifySystem(due);
+    await renderDetail();
+  } catch (err) {
+    console.error('检查提醒失败', err);
+  }
+}
+
+function startReminderWatcher() {
+  checkReminders();
+  if (remindTimer) clearInterval(remindTimer);
+  remindTimer = setInterval(checkReminders, 30000);
+  // 从别的标签切回来时立刻查一次，不用等下一个 30 秒
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkReminders();
+  });
+}
+
+$('#remind-ok').addEventListener('click', () => {
+  remindQueue.shift();
+  renderRemindBanner();
+});
+$('#remind-goto').addEventListener('click', () => {
+  state.detailType = 'notes';
+  state.detailTypeManual = true;
+  prefs.setValue('detail-type', 'notes');
+  syncTypeButtons();
+  switchTab('page-detail');
+  remindQueue.shift();
+  renderRemindBanner();
+});
+
+function syncNotifyState() {
+  const el = $('#notify-state');
+  if (!el) return;
+  if (typeof Notification === 'undefined') { el.textContent = '这个浏览器不支持'; return; }
+  el.textContent = Notification.permission === 'granted' ? '已开启'
+    : Notification.permission === 'denied' ? '已被拒绝，要去浏览器设置里改' : '点一下开启';
+}
+
+/* ---------- 9.26 键盘遮挡 & Service Worker ---------- */
+// 手机键盘弹起来时会盖住半个屏幕。给 body 挂一个标记，样式里把底部导航藏掉，
+// 输入区就能多出一截空间。
+function setupKeyboardHandling() {
+  const vv = typeof window !== 'undefined' && window.visualViewport;
+  if (!vv) return; // 桌面浏览器没有这个 API，不影响
+  /* **这里故意不做 scrollTo(0)**：浏览器本来就会把当前聚焦的那个框滚进可视区，
+   * 我们再强制滚回顶部就是两股力量打架，看起来是"页面被猛地顶一下"。
+   * 空间问题交给 body.kb-open 那套紧凑样式解决——
+   * 内容装得下就不需要任何滚动。 */
+  let kbTimer = null;
+  let kbState = false; // 我们"认为"的键盘状态（和 body 上的类保持一致）
+  const apply = () => {
+    // 布局视口和可视视口差得多 = 键盘弹起来了
+    const keyboardOpen = (window.innerHeight - vv.height) > 120;
+    // 键盘高度写进 CSS 变量：输入卡是独立弹层，靠 padding-bottom 抬到键盘之上，
+    // **页面本身一点都不动**（这是"不再抖"的关键）
+    try {
+      const kbH = Math.max(0, window.innerHeight - vv.height - (vv.offsetTop || 0));
+      document.documentElement.style.setProperty('--kb-h', kbH + 'px');
+    } catch (err) { /* 忽略 */ }
+    if (keyboardOpen) {
+      // 弹起来就立刻生效
+      if (kbTimer) { clearTimeout(kbTimer); kbTimer = null; }
+      if (!kbState) {
+        kbState = true;
+        document.body.classList.add('kb-open');
+      }
+      return;
+    }
+    // **收起时等一下再撤**：换分类时旧输入框被替换掉，键盘会瞬间收一下又弹起来。
+    // 立刻撤掉 kb-open 的话，页头会"唰"地展开再收回——真机上就是整个页面上下波动。
+    if (!kbState || kbTimer) return; // 已经安排收起了，别重复排
+    kbTimer = setTimeout(() => {
+      kbTimer = null;
+      kbState = false;
+      document.body.classList.remove('kb-open');
+    }, 250);
+  };
+  vv.addEventListener('resize', apply);
+  vv.addEventListener('scroll', apply);
+  apply();
+}
+
+// 注册 Service Worker（离线可用 + 能装到主屏幕）。
+// **file:// 下注册不了**，这是浏览器的限制，不是没做。
+function registerServiceWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+    console.info('当前是 ' + location.protocol + '，Service Worker 用不了（需要 http/https）。'
+      + '想装到手机上，用本地服务器打开：python3 -m http.server 8080');
+    return;
+  }
+  // 新 SW 接管后刷新一次；首次安装时还没有 controller，不刷新
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) location.reload();
+  });
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+    // 每次回到前台都主动检查一次 sw.js 有没有更新
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
+  }).catch((err) => {
+    console.warn('Service Worker 注册失败', err);
+  });
+}
+
+/* ---------- 9.3 数据备份（导出 / 导入） ----------
+ * 这是整个项目唯一的数据保险：数据只在本机 IndexedDB 里，
+ * 清缓存、换设备、卸载都会没。导出就是一个能存到别处的 JSON 文件。
+ */
+const BACKUP_APP = 'xiaoke-miaojia';
+const BACKUP_VERSION = 1;
+
+function backupStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+// 把四张表读出来打包。diag.html 也复用这段逻辑，所以放在能独立调用的地方
+async function collectBackup() {
+  const [records, notes, pending, categories] = await Promise.all([
+    dbGetAll('records'), dbGetAll('notes'), dbGetAll('pending'), dbGetAll('categories'),
+  ]);
+  return {
+    app: BACKUP_APP,
+    version: BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    counts: {
+      records: records.length,
+      notes: notes.length,
+      pending: pending.length,
+      categories: categories.length,
+    },
+    data: { records, notes, pending, categories },
+  };
+}
+
+/* 存文件。优先用系统的「另存为」让用户自己选位置；
+ * 浏览器不支持（Safari / Firefox / file:// 下可能被拒）就退回普通下载。
+ * 返回 'saved' | 'downloaded' | 'cancel'。 */
+async function saveFile(filename, mime, ext, description, text) {
+  if (typeof window !== 'undefined' && window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description, accept: { [mime]: [ext] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(text);
+      await w.close();
+      return 'saved';
+    } catch (err) {
+      // 用户自己点了取消，那就别偷偷下载一份
+      if (err && err.name === 'AbortError') return 'cancel';
+      console.warn('另存为不可用，退回普通下载', err);
+    }
+  }
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    if (a.remove) a.remove();
+  }, 1000);
+  return 'downloaded';
+}
+
+/* 给人看的表格：一条记录一行，Excel / Numbers 双击就能开。
+ * 关键点：开头要加 UTF-8 BOM，否则 Excel 会把中文显示成乱码。 */
+function buildCsv(payload) {
+  const d = payload.data || {};
+  const esc = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  // 金额列**不加引号**，Excel 才会当数字（能直接求和）；支出带负号、收入是正数
+  const escNum = (v) => (v === '' || v == null ? '' : String(v));
+  const when = (ts) => {
+    const x = new Date(ts);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())} ${p(x.getHours())}:${p(x.getMinutes())}`;
+  };
+
+  const rows = [];
+  (d.records || []).forEach((r) => rows.push({
+    kind: '记账',
+    date: r.date,
+    amount: (r.kind === 'income' ? '' : '-') + fmtAmount(r.amount),
+    io: r.kind === 'income' ? '收入' : '支出',
+    category: r.category || '',
+    subcategory: r.subcategory || '',
+    text: r.remark || '',
+    remark: '',
+  }));
+  (d.notes || []).forEach((n) => rows.push({
+    kind: '顺手记',
+    date: n.date,
+    amount: '',
+    io: '',
+    category: n.category || '',
+    subcategory: n.subcategory || '',
+    text: n.text || '',
+    remark: n.remark || '',
+  }));
+  // 老备份里的「待分类」也当记账导出（那个概念已经取消，导入时会被并进记账）
+  (d.pending || []).forEach((p) => rows.push({
+    kind: '记账',
+    date: p.date,
+    amount: '-' + fmtAmount(p.amount),
+    io: '支出',
+    category: p.category || '',
+    subcategory: '',
+    text: p.remark || '',
+    remark: '',
+  }));
+  rows.sort((a, b) => (b.date || 0) - (a.date || 0)); // 新的在上面，和应用里一致
+
+  const lines = [['类型', '日期', '金额', '收支', '分类', '二级分类', '内容', '备注'].map(esc).join(',')];
+  rows.forEach((r) => lines.push([
+    esc(r.kind), esc(when(r.date)), escNum(r.amount), esc(r.io), esc(r.category), esc(r.subcategory), esc(r.text), esc(r.remark),
+  ].join(',')));
+
+  return '\uFEFF' + lines.join('\r\n') + '\r\n'; // BOM + CRLF，Excel 才认得
+}
+
+async function exportCsv() {
+  try {
+    const payload = await collectBackup();
+    const got = await saveFile(`miaojia-${backupStamp()}.csv`, 'text/csv', '.csv', '表格（CSV）', buildCsv(payload));
+    if (got === 'cancel') return;
+    showUndo(got === 'saved' ? '已保存表格' : '已导出表格，请留意浏览器的下载', null, { noUndo: true });
+  } catch (err) {
+    console.error('导出表格失败', err);
+    showFatal('导出表格失败：' + errDetail(err));
+  }
+}
+
+async function exportBackup() {
+  try {
+    const payload = await collectBackup();
+    const got = await saveFile(`miaojia-backup-${backupStamp()}.json`, 'application/json', '.json', '备份（JSON）',
+      JSON.stringify(payload, null, 2));
+    if (got === 'cancel') return;
+    showUndo(got === 'saved'
+      ? `已保存备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记）`
+      : `已导出备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记），请留意浏览器的下载`,
+      null, { noUndo: true });
+  } catch (err) {
+    console.error('导出失败', err);
+    showFatal('导出失败：' + errDetail(err));
+  }
+}
+
+// 导入：先确认，再整表覆盖；覆盖前把现在的数据留在内存里，出错了能退回去
+async function importBackup(file) {
+  let payload;
+  try {
+    payload = JSON.parse(await file.text());
+  } catch (err) {
+    alert('这个文件不是合法的 JSON，没法导入');
+    return;
+  }
+  const data = payload && payload.data;
+  if (!data || !Array.isArray(data.records) || !Array.isArray(data.categories)) {
+    alert('这个文件不像是小可秒记的备份（缺少 records / categories）');
+    return;
+  }
+
+  const n = (a) => (Array.isArray(a) ? a.length : 0);
+  // 老备份里可能还带 pending（旧版的「待分类」），导入后会并进记账，所以计在一起
+  const fileBills = n(data.records) + n(data.pending);
+  const nowBills = (await dbGetAll('records')).length + (await dbGetAll('pending')).length;
+  const yes = confirm('导入会用备份里的数据**覆盖现在所有内容**：\n\n'
+    + `文件里：记账 ${fileBills} 条、顺手记 ${n(data.notes)} 条、分类 ${n(data.categories)} 个\n`
+    + `现在有：记账 ${nowBills} 条、顺手记 ${(await dbGetAll('notes')).length} 条\n\n`
+    + '确定继续吗？（导入后 3 秒内可以点撤销退回）');
+  if (!yes) return;
+
+  // 覆盖前先留一份现在的数据，导入出问题能退回去
+  const before = await collectBackup();
+
+  try {
+    const stores = ['records', 'notes', 'pending', 'categories'];
+    const rowsOf = {
+      records: data.records,
+      notes: data.notes || [],
+      pending: data.pending || [],
+      categories: data.categories,
+    };
+    for (const store of stores) {
+      await dbClear(store);
+      for (const row of rowsOf[store]) await dbAdd(store, row);
+    }
+    await loadCategories();
+    await foldPendingIntoRecords();
+    await renderDetail();
+    await renderMine();
+    syncSortButtons();
+    showUndo('已导入备份', async () => {
+      await restoreBackup(before);
+    });
+  } catch (err) {
+    console.error('导入失败', err);
+    showFatal('导入失败：' + errDetail(err) + '\n数据可能只导入了一半，建议重新导入一次。');
+  }
+}
+
+// 把一份备份写回去（导入的撤销也走这里）
+async function restoreBackup(payload) {
+  const d = payload.data;
+  await dbClear('records');
+  await dbClear('notes');
+  await dbClear('pending');
+  await dbClear('categories');
+  for (const row of d.records) await dbAdd('records', row);
+  for (const row of (d.notes || [])) await dbAdd('notes', row);
+  for (const row of (d.pending || [])) await dbAdd('pending', row);
+  for (const row of d.categories) await dbAdd('categories', row);
+  await loadCategories();
+  await foldPendingIntoRecords();
+  await renderDetail();
+  await renderMine();
+}
+
+async function renderMine() {
+  const [bills, notes] = await Promise.all([
+    dbGetAll('records'), dbGetAll('notes'),
+  ]);
+  updateMineCounts(bills.length, notes.length);
+  await renderCategories(); // 这里会先把分类读进来，再算数量
+  $('#mine-cat-summary').textContent =
+    `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
+}
+
+// 分类管理在本页展开 / 收起（不做二级页，省得还要从左上角返回）
+function setCatsOpen(open) {
+  $('#mine-cats-body').classList.toggle('hidden', !open);
+  $('#cats-chev').classList.toggle('collapsed', !open);
+  prefs.setValue('mine-cats-open', open ? '1' : '0');
+}
+
+function isCatsOpen() {
+  return prefs.getValue('mine-cats-open', '1') === '1';
+}
+
+/* ---------- 10. 启动 ---------- */
+/* 这两件事跟数据库没关系，**不要放进 init 里**：
+ * 放在 init 里的话，要等 await openDB()，万一数据库那边慢或卡住，
+ * Service Worker 就一直没注册上（这个坑真踩到了——无头 Chrome 里跑出来 SW 根本没注册）。
+ * 键盘处理同理，越早越好。
+ *
+ * 但**顶层代码绝不能有能力搞死整个应用**：任何未捕获的异常都会让整个脚本停止执行，
+ * 后面的 init 就不会跑，页面一片空白（"看起来像数据全丢了"）。
+ * 所以这里包一层 try/catch——顶多是不注册 SW / 不处理键盘，不该拖垮应用。 */
+try { setupKeyboardHandling(); } catch (err) { console.warn('键盘处理初始化失败（不影响使用）', err); }
+try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初始化失败（不影响使用）', err); }
+
+(async function init() {
+  try {
+    bootStep('init 开始');
+    await openDB();
+
+    // 体检：这个来源下一个字都没有的话，明确说出来。
+    // 否则页面看着就是"空的"，分不清是"数据丢了"还是"本来就打开的是另一份"。
+    const [rawBills, rawNotes, rawCats] = await Promise.all([
+      dbGetAll('records'), dbGetAll('notes'), dbGetAll('categories'),
+    ]);
+    if (!rawBills.length && !rawNotes.length && !rawCats.length) {
+      showInfo('这个浏览器里还没有任何记录 —— 说明这份数据是空的。'
+        + '如果你之前在别的地方记过账（比如手机上的那个地址、或者另一个浏览器），'
+        + '那边的数据不会出现在这里。');
+    }
+
+    await loadCategories(); // 加载分类数据
+
+    // 老数据里的「待分类」并进记账（只搬一次，见 foldPendingIntoRecords 的说明）
+    await foldPendingIntoRecords();
+
+    // 绑定分类管理弹窗按钮
+    $('#cat-modal-cancel').addEventListener('click', closeCategoryModal);
+    $('#cat-modal-confirm').addEventListener('click', handleSaveCategory);
+    // 手动输入图标时，同步网格里的选中态
+    $('#cat-icon-input').addEventListener('input', (e) => syncIconHighlight(e.target.value.trim()));
+    // 添加/编辑/删除分类由 #page-mine 上的事件委托处理，这里不再重复绑定
+
+    // 绑定记账编辑弹窗按钮
+    $('#record-modal-cancel').addEventListener('click', closeRecordModal);
+    $('#record-modal-confirm').addEventListener('click', handleSaveRecord);
+    $('#edit-record-date-open').addEventListener('click', openEditDateSheet);
+
+    // 绑定顺手记编辑弹窗按钮
+    $('#note-edit-add').addEventListener('click', () => {
+  if (!state.ckDraft) state.ckDraft = [];
+  state.ckDraft.push({ text: '', done: false });
+  renderModalChecklist();
+  const inputs = $('#note-edit-items').querySelectorAll('.ck-text');
+  if (inputs[inputs.length - 1]) inputs[inputs.length - 1].focus();
+});
+$('#note-modal-cancel').addEventListener('click', closeNoteModal);
+    $('#note-modal-confirm').addEventListener('click', handleSaveNote);
+    $('#edit-note-date-open').addEventListener('click', openEditDateSheet);
+    bindSecretToggle('#password-edit-value', '#password-edit-toggle');
+    $('#password-modal-cancel').addEventListener('click', closePasswordModal);
+    $('#password-modal-confirm').addEventListener('click', handleSavePassword);
+    $('#edit-password-date-open').addEventListener('click', openEditDateSheet);
+
+    // 「我的」页：一键清掉折叠记忆
+    $('#expand-all-btn').addEventListener('click', () => {
+      expandAllGroups();
+      // 纯显示状态，没有"撤销"可言，所以只借用提示条报个话
+      showUndo('已把全部分组展开', null, { noUndo: true });
+    });
+
+    // 「我的」页：分类管理在本页展开 / 收起，展开状态跟着记住
+    setCatsOpen(isCatsOpen());
+    $('#cats-toggle').addEventListener('click', () => {
+      setCatsOpen($('#mine-cats-body').classList.contains('hidden'));
+    });
+
+    // 「我的」页：数据备份
+    $('#export-btn').addEventListener('click', exportBackup);
+    $('#export-csv-btn').addEventListener('click', exportCsv);
+    $('#import-btn').addEventListener('click', () => $('#import-file').click());
+    $('#import-file').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = ''; // 同一个文件连选两次也要能触发
+      if (file) await importBackup(file);
+    });
+
+    // 「我的」页：提醒
+    $('#notify-btn').addEventListener('click', async () => {
+      if (typeof Notification === 'undefined') { alert('这个浏览器不支持系统通知'); return; }
+      if (Notification.permission === 'granted') return;
+      try {
+        const p = await Notification.requestPermission();
+        syncNotifyState();
+        if (p !== 'granted') {
+          alert('没有拿到通知权限。不影响页面里的提醒，只是切到别的标签时看不到系统通知。');
+        }
+      } catch (err) {
+        console.warn('申请通知权限失败', err);
+      }
+    });
+    $('#test-remind-btn').addEventListener('click', () => {
+      setTimeout(() => showRemindBanner([{ id: 0, text: '这是一条测试提醒', remark: '' }]), 10000);
+      showUndo('10 秒后会弹一条测试提醒', null, { noUndo: true });
+    });
+    syncNotifyState();
+
+    // 明细页空状态上的「去记一笔」
+    $('#detail-empty-action').addEventListener('click', () => switchTab('page-record'));
+
+    // 首次进入先把明细页渲染一遍（角标、我的页条数都靠它初始化）
+    await renderDetail();
+    // 冷启动固定进入「记录 → 支出」，不沿用上次离开的页面或记录子分类。
+    state.recordGroup = 'expense';
+    renderTagRows(); // 记录页的快捷分类标签
+    returnToRecordExpense();
+    startReminderWatcher(); // 到点提醒
+
+    // 点弹窗遮罩关闭
+    document.querySelectorAll('.modal').forEach((m) => {
+      m.addEventListener('click', (e) => {
+        if (e.target === m) {
+          m.classList.add('hidden');
+          state.editingCatId = null;
+          state.editingRecordId = null;
+          state.editingRecordCategory = null;
+          state.editingStore = null;
+          state.editingNoteId = null;
+          state.editingNoteCategory = null;
+        }
+      });
+    });
+
+    // 让类型 / 筛选入口显示成本机记住的那套
+    syncSortButtons();
+    syncTypeButtons();
+    syncDetailFilterLabel();
+    syncFilterSheet();
+  } catch (err) {
+    console.error('初始化失败', err);
+    showFatal('初始化失败 —— 请把这段发给我：\n' + errDetail(err)
+      + '\n（数据不一定丢，同目录下的 diag.html 能看到原始数据还在不在）');
+    alert('本地存储初始化失败，请用 Live Server 或部署到 https 后再试');
+  }
+})();
+
+// 把失败原因直接写在页面顶部，别只弹个 alert 就留一片空白
+// 注意：**追加**而不是覆盖。之前是覆盖，结果用户截到的只是最后一条错误，
+// 真正卡住的第一次失败被冲掉了，白折腾好几轮。
+function showFatal(msg) {
+  const el = $('#fatal-tip');
+  if (!el) return;
+  const line = String(msg);
+  if (el.textContent.indexOf(line) >= 0) return; // 同一条不重复堆
+  el.textContent = el.textContent ? (el.textContent + '\n\n' + line) : line;
+  if (bootSteps.length) el.textContent += '\n启动：' + bootSteps.join(' → ');
+  el.classList.remove('info');
+  el.classList.remove('hidden');
+}
+
+// 报错时把「出错的那一行」也带上：没有这个就只能靠猜是哪一句炸的
+function errDetail(err) {
+  if (!err) return '未知错误';
+  const parts = [String(err.message || err)];
+  const stack = String(err.stack || '');
+  // 只取前两帧，够定位就行
+  const frames = stack.split('\n').slice(1, 3).map((s) => s.trim());
+  if (frames.length) parts.push(frames.join('  ←  '));
+  return parts.join('\n');
+}
+
+// 只是提示（不是报错）
+function showInfo(msg) {
+  const el = $('#fatal-tip');
+  if (!el) return;
+  if (el.textContent) return; // 已经有错误信息了就别拿提示盖掉
+  el.textContent = msg;
+  el.classList.add('info');
+  el.classList.remove('hidden');
+  setTimeout(hideInfo, 6000);
+}
+
+// 只是"空数据"提示 → 自动消失；真正的报错（没有 info 类）绝不动
+function hideInfo() {
+  const el = $('#fatal-tip');
+  if (!el || !el.classList.contains('info')) return;
+  el.classList.add('hidden');
+  el.textContent = '';
+}

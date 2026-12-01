@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>小可秒记 · 数据体检</title>
+  <style>
+    body { margin: 0; padding: 16px; background: #FFF8F7; color: #2A2025;
+           font-family: 'PingFang SC', 'Hiragino Sans GB', system-ui, sans-serif; font-size: 14px; line-height: 1.7; }
+    h1 { font-size: 17px; margin: 0 0 4px; }
+    .tip { color: #6F6167; font-size: 12px; margin-bottom: 12px; }
+    pre { background: #fff; border: 1px solid #F5E3E8; border-radius: 12px; padding: 14px;
+          white-space: pre-wrap; word-break: break-all; margin: 0; font-size: 13px; }
+    b { color: #B03C63; }
+    .bad { color: #C4453F; }
+  </style>
+</head>
+<body>
+  <h1>小可秒记 · 数据体检</h1>
+  <div class="tip">只读页面：不建表、不写入、不改数据（只在最后建一个临时库测一下浏览器本身）。</div>
+  <pre id="out">检查中…</pre>
+  <div id="rescue" style="margin-top:12px"></div>
+
+  <script>
+    (function () {
+      const out = document.getElementById('out');
+      const lines = [];
+      // 用 innerHTML 才能让 <b> 生效；动态内容一律先转义
+      const esc = (s) => String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const p = (s) => { lines.push(s); out.innerHTML = lines.join('\n'); };
+
+      // 给任何一步加超时：浏览器卡住不回调的时候，至少能说完蛋了，而不是一直转圈
+      function withTimeout(makeReq, ms, label) {
+        return new Promise((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            resolve({ ok: false, timeout: true, label });
+          }, ms);
+          let req;
+          try {
+            req = makeReq();
+          } catch (err) {
+            clearTimeout(timer);
+            settled = true;
+            resolve({ ok: false, thrown: err, label });
+            return;
+          }
+          req.onsuccess = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ ok: true, result: req.result, label });
+          };
+          req.onerror = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ ok: false, error: req.error, label });
+          };
+          req.onblocked = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve({ ok: false, blocked: true, label });
+          };
+        });
+      }
+
+      (async function () {
+        p('页面地址：' + location.href);
+        p('来源 origin：' + location.protocol);
+        p('');
+
+        if (typeof indexedDB === 'undefined' || !indexedDB) {
+          p('<span class="bad">这个浏览器根本没有 IndexedDB。</span>');
+          return;
+        }
+
+        // ---- 1. 这个来源下有哪些库（这只是读元信息，不打开库，不会卡） ----
+        p('【1】列出这个来源下的数据库');
+        if (typeof indexedDB.databases === 'function') {
+          const r = await withTimeout(() => ({ onsuccess: null }) && wrap(indexedDB.databases()),
+            5000, 'databases()');
+          if (r.ok) {
+            if (!r.result.length) p('    （一个都没有）');
+            r.result.forEach((d) => p('    · ' + esc(d.name) + '   版本 ' + esc(d.version)));
+          } else {
+          p('    <span class="bad">列不出来：' + esc(describe(r)) + '</span>');
+          }
+        } else {
+          p('    （这个浏览器不支持列出数据库，跳过）');
+        }
+        p('');
+
+        // ---- 2. 用一个临时库测"浏览器本身还能不能用 IndexedDB" ----
+        p('【2】建一个临时空库，测浏览器本身');
+        const tmpName = 'miaojia-diag-' + Date.now();
+        const t2 = await withTimeout(() => indexedDB.open(tmpName, 1), 6000, '临时库');
+        if (t2.ok) {
+          p('    临时库打开了 —— 说明<b>浏览器的 IndexedDB 是好的</b>，问题出在 xiaoke-miaojia 这个库本身。');
+          try { t2.result.close(); } catch (e) {}
+          try { indexedDB.deleteDatabase(tmpName); } catch (e) {}
+        } else {
+          p('    <span class="bad">临时库也打不开：' + esc(describe(t2)) + '</span>');
+          p('    <b>说明这个来源下浏览器整体禁用了本地存储</b>（常见于用 file:// 打开）。');
+        }
+        p('');
+
+        // ---- 3. 打开真正的库（不带版本号，不触发升级） ----
+        p('【3】打开 xiaoke-miaojia（不带版本号，不触发升级）');
+        const r3 = await withTimeout(() => indexedDB.open('xiaoke-miaojia'), 8000, '主库');
+        if (!r3.ok) {
+          p('    <span class="bad">打不开：' + esc(describe(r3)) + '</span>');
+          p('');
+          p('    如果【2】是好的、只有这一步失败，那就是这个库被卡住了——');
+          p('    最可能是之前有一次版本升级跑到一半被打断。');
+          p('    <b>先彻底关掉这个浏览器窗口（不是刷新），再重新打开 index.html 试试。</b>');
+          return;
+        }
+
+        const db = r3.result;
+        p('    打开成功，版本 v' + db.version);
+        p('    数据表：' + esc(Array.from(db.objectStoreNames).join('、')));
+        p('');
+
+        // 能打开说明数据拿得到，顺手给一个"导出成文件"的逃生门：
+        // 万一应用本身打不开（比如又被锁住），至少还能把数据抢救出来
+        addRescue(db);
+
+        // ---- 4. 逐表数条数 ----
+        const stores = Array.from(db.objectStoreNames);
+        if (!stores.length) { p('<span class="bad">一张表都没有。</span>'); return; }
+        const counts = {};
+        let left = stores.length;
+        stores.forEach((name) => {
+          const all = db.transaction(name, 'readonly').objectStore(name).getAll();
+          all.onsuccess = () => {
+            const rows = all.result || [];
+            counts[name] = rows.length;
+            p('【' + name + '】' + rows.length + ' 条');
+            if (name === 'categories') {
+              rows.slice(0, 12).forEach((c) => p('    ' + esc(c.icon || '') + ' ' + esc(c.name)
+                + '   type=' + esc(c.type || '(无)') + '   kind=' + esc(c.kind || '(无)')
+                + '   order=' + esc(c.order == null ? '(无)' : c.order)));
+            }
+            if (name === 'records') {
+              rows.slice(0, 6).forEach((x) => p('    ' + esc(x.remark || '(无备注)') + '  ¥' + esc(x.amount)
+                + '   ' + esc(x.category || '') + '   kind=' + esc(x.kind || '(无)')
+                + '   ' + esc(new Date(x.date).toLocaleString())));
+            }
+            if (--left === 0) {
+              p('');
+              const total = (counts.records || 0) + (counts.notes || 0) + (counts.categories || 0);
+              p(total === 0
+                ? '<span class="bad">结论：这个库里确实是空的。</span>'
+                : '<b>结论：数据还在（' + (counts.records || 0) + ' 笔记账、' + (counts.notes || 0)
+                  + ' 条顺手记、' + (counts.categories || 0) + ' 个分类）。</b>');
+            }
+          };
+          all.onerror = () => { p('【' + esc(name) + '】读取失败：' + esc(all.error)); --left; };
+        });
+      })();
+
+      // indexedDB.databases() 返回的是 promise 不是 request，单独包一层
+      function wrap(promise) {
+        const fake = {};
+        promise.then(
+          (v) => { fake.result = v; if (fake.onsuccess) fake.onsuccess(); },
+          (e) => { fake.error = e; if (fake.onerror) fake.onerror(); }
+        );
+        return fake;
+      }
+
+      function describe(r) {
+        if (r.timeout) return '超时（' + r.label + ' 一直没反应）';
+        if (r.blocked) return '被其它窗口挡住了';
+        if (r.thrown) return '直接报错：' + r.thrown;
+        if (r.error) return String(r.error && r.error.message ? r.error.message : r.error);
+        return '未知';
+      }
+
+
+      // 把四张表读出来存成一个 JSON 文件。和应用里的导出格式一致，可以直接导回去
+      function addRescue(db) {
+        const box = document.getElementById('rescue');
+        const btn = document.createElement('button');
+        btn.textContent = '导出成 JSON 文件';
+        btn.style.cssText = 'font:inherit;font-size:14px;padding:10px 16px;border:none;border-radius:10px;'
+          + 'background:#B03C63;color:#fff;cursor:pointer;';
+        btn.onclick = () => {
+          const stores = Array.from(db.objectStoreNames);
+          const out = { app: 'xiaoke-miaojia', version: 1, exportedAt: new Date().toISOString(), data: {} };
+          let left = stores.length;
+          if (!left) return;
+          stores.forEach((name) => {
+            const all = db.transaction(name, 'readonly').objectStore(name).getAll();
+            all.onsuccess = () => {
+              out.data[name] = all.result || [];
+              if (--left === 0) {
+                out.counts = Object.keys(out.data).reduce((m, k) => {
+                  m[k] = out.data[k].length; return m;
+                }, {});
+                const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                const t = new Date();
+                const pad = (n) => String(n).padStart(2, '0');
+                a.href = url;
+                a.download = 'miaojia-backup-' + t.getFullYear() + pad(t.getMonth() + 1) + pad(t.getDate())
+                  + '-' + pad(t.getHours()) + pad(t.getMinutes()) + '.json';
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => { URL.revokeObjectURL(url); if (a.remove) a.remove(); }, 1000);
+                btn.textContent = '已导出，请留意浏览器的下载';
+              }
+            };
+          });
+        };
+        box.innerHTML = '<div class="tip" style="margin-bottom:6px">'
+          + '上面的数据能读出来。建议现在就导出一份放着：</div>';
+        box.appendChild(btn);
+      }
+    })();
+  </script>
+</body>
+</html>
