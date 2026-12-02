@@ -665,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v125';
+const BUILD_VERSION = 'v126';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1166,6 +1166,14 @@ function animatePageSwipeGhost(layer, direction) {
   setTimeout(() => layer.remove(), 260);
 }
 
+function clearPageSwipeFeedback(els) {
+  els.forEach((el) => {
+    el.style.transition = 'none';
+    el.style.transform = '';
+    el.style.opacity = '';
+  });
+}
+
 // 横向滑动切换子 tab。手机以 Touch Events 为主，避免 Pointer Events 被系统滚动吞掉。
 // 记录页从标签开始的快速横滑也能切换；长按 400ms 后进入标签拖动时，手势让给排序。
 function setupSubtabSwipe() {
@@ -1270,6 +1278,7 @@ function setupSubtabSwipe() {
     subtabSwipeSuppress = true;
     setTimeout(() => { subtabSwipeSuppress = false; }, 80);
     const ghost = createPageSwipeGhost(current.els);
+    clearPageSwipeFeedback(current.els);
     performPageSwipe(current.pageId, current.dx < 0 ? 1 : -1, current.dx);
     animatePageSwipeGhost(ghost, current.dx < 0 ? 1 : -1);
   };
@@ -3824,6 +3833,39 @@ async function applyStatsRange(nextRange) {
   syncSortButtons();
 }
 
+const SUBTAB_ENTER_MS = 240;
+
+function playSubtabEnter(surfaces, direction, swipeDistance) {
+  const visible = surfaces.filter(Boolean);
+  if (!visible.length) return;
+  const enterOffset = swipeDistance
+    ? Math.max(28, Math.min((window.innerWidth || 390) * 0.26, Math.abs(swipeDistance) * 0.48))
+    : 18;
+  visible.forEach((el) => {
+    el.classList.remove('subtab-enter-right', 'subtab-enter-left');
+    el.style.removeProperty('--subtab-shift');
+    el.style.transition = 'none';
+    el.style.transform = '';
+    el.style.opacity = '';
+  });
+  // 先清掉上一帧的 inline transform，再开始入场，避免动画结束后残留中间位移。
+  void document.body.offsetHeight;
+  visible.forEach((el) => {
+    el.style.removeProperty('transition');
+    el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
+    el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
+  });
+  setTimeout(() => {
+    visible.forEach((el) => {
+      el.classList.remove('subtab-enter-right', 'subtab-enter-left');
+      el.style.removeProperty('--subtab-shift');
+      el.style.transform = '';
+      el.style.opacity = '';
+      el.style.transition = '';
+    });
+  }, SUBTAB_ENTER_MS + 30);
+}
+
 function changeStatsRange(nextRange, { animate = false, direction = 1, swipeDistance = 0 } = {}) {
   if (!STATS_RANGE_ORDER.includes(nextRange) || nextRange === state.statsRange) return;
   if (statsRangeAnimating) return;
@@ -3837,20 +3879,10 @@ function changeStatsRange(nextRange, { animate = false, direction = 1, swipeDist
   statsRangeAnimating = true;
   applyStatsRange(nextRange).then(() => {
     const nextSurfaces = statsSwipeSurfaces();
-    const enterOffset = swipeDistance
-      ? Math.max(28, Math.min((window.innerWidth || 390) * 0.26, Math.abs(swipeDistance) * 0.48))
-      : 18;
-    nextSurfaces.forEach((el) => {
-      el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
-      el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
-    });
+    playSubtabEnter(nextSurfaces, direction, swipeDistance);
     setTimeout(() => {
-      nextSurfaces.forEach((el) => {
-        el.classList.remove('subtab-enter-right', 'subtab-enter-left');
-        el.style.removeProperty('--subtab-shift');
-      });
       statsRangeAnimating = false;
-    }, 140);
+    }, SUBTAB_ENTER_MS + 30);
   }).catch(() => {
     statsRangeAnimating = false;
   });
@@ -3920,20 +3952,10 @@ function changeDetailType(nextType, {
   detailTypeAnimating = true;
   applyDetailType(nextType, { resetScroll }).then(() => {
     const nextSurfaces = detailSwipeSurfaces();
-    const enterOffset = swipeDistance
-      ? Math.max(28, Math.min((window.innerWidth || 390) * 0.26, Math.abs(swipeDistance) * 0.48))
-      : 18;
-    nextSurfaces.forEach((el) => {
-      el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
-      el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
-    });
+    playSubtabEnter(nextSurfaces, direction, swipeDistance);
     setTimeout(() => {
-      nextSurfaces.forEach((el) => {
-        el.classList.remove('subtab-enter-right', 'subtab-enter-left');
-        el.style.removeProperty('--subtab-shift');
-      });
       detailTypeAnimating = false;
-    }, 140);
+    }, SUBTAB_ENTER_MS + 30);
   }).catch(() => {
     detailTypeAnimating = false;
   });
