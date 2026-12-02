@@ -665,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v126';
+const BUILD_VERSION = 'v127';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1048,146 +1048,28 @@ function changeRecordGroup(nextGroup, { animate = false } = {}) {
   }, 290);
 }
 
-function pageSwipeSurfaces(pageId) {
-  if (pageId === 'page-record') {
-    const group = recordGroupElement(state.recordGroup);
-    return group ? [group] : [];
-  }
-  if (pageId === 'page-detail') return detailSwipeSurfaces();
-  if (pageId === 'page-stats') return statsSwipeSurfaces();
-  return [];
-}
-
 function activePageSwipeConfig() {
   if (document.querySelector('.modal:not(.hidden), .sheet:not(.hidden)')) return null;
   const page = document.querySelector('.page.active');
   if (!page) return null;
   if (page.id === 'page-record') {
     if (state.cardKind || recordGroupAnimating) return null;
-    return { pageId: page.id, tagAware: true, carousel: true };
+    return { pageId: page.id, tagAware: true, carousel: 'record' };
   }
   if (page.id === 'page-detail') {
-    return detailTypeAnimating ? null : { pageId: page.id, tagAware: false };
+    return detailTypeAnimating ? null : { pageId: page.id, tagAware: false, carousel: 'detail' };
   }
   if (page.id === 'page-stats') {
-    return statsRangeAnimating ? null : { pageId: page.id, tagAware: false };
+    if (statsRangeAnimating || state.statsRange === 'day') return null;
+    return { pageId: page.id, tagAware: false, carousel: 'stats' };
   }
   return null;
-}
-
-function performPageSwipe(pageId, direction, swipeDistance = 0) {
-  if (pageId === 'page-record') {
-    const idx = RECORD_GROUP_ORDER.indexOf(state.recordGroup);
-    const nextIdx = idx + direction;
-    if (nextIdx >= 0 && nextIdx < RECORD_GROUP_ORDER.length) {
-      changeRecordGroup(RECORD_GROUP_ORDER[nextIdx], { animate: true });
-    }
-    return;
-  }
-  if (pageId === 'page-detail') {
-    const idx = DETAIL_TYPE_ORDER.indexOf(state.detailType);
-    const nextIdx = idx + direction;
-    if (nextIdx >= 0 && nextIdx < DETAIL_TYPE_ORDER.length) {
-      changeDetailType(DETAIL_TYPE_ORDER[nextIdx], {
-        animate: true,
-        direction,
-        swipeDistance,
-        resetScroll: false,
-      });
-    }
-    return;
-  }
-  if (pageId === 'page-stats') {
-    const idx = STATS_RANGE_ORDER.indexOf(state.statsRange);
-    const nextIdx = idx + direction;
-    if (nextIdx >= 0 && nextIdx < STATS_RANGE_ORDER.length) {
-      changeStatsRange(STATS_RANGE_ORDER[nextIdx], { animate: true, direction, swipeDistance });
-    }
-  }
-}
-
-function movePageSwipeFeedback(gesture) {
-  if (!gesture || !gesture.els.length) return;
-  const width = window.innerWidth || 390;
-  const feedback = Math.max(-width * 0.26, Math.min(width * 0.26, gesture.pendingDx * 0.48));
-  gesture.els.forEach((el) => {
-    el.style.transition = 'none';
-    el.style.transform = `translate3d(${feedback}px, 0, 0)`;
-  });
-}
-
-function createPageSwipeGhost(els) {
-  if (!els.length || !document.body) return null;
-  const old = document.querySelector('.page-swipe-ghost');
-  if (old) old.remove();
-  const layer = document.createElement('div');
-  layer.className = 'page-swipe-ghost';
-  layer.setAttribute('aria-hidden', 'true');
-  els.forEach((el) => {
-    const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const clone = el.cloneNode(true);
-    clone.style.position = 'fixed';
-    clone.style.left = `${rect.left}px`;
-    clone.style.top = `${rect.top}px`;
-    clone.style.width = `${rect.width}px`;
-    clone.style.height = `${rect.height}px`;
-    clone.style.margin = '0';
-    clone.style.transform = 'none';
-    clone.style.pointerEvents = 'none';
-    layer.appendChild(clone);
-  });
-  if (!layer.childElementCount) return null;
-  document.body.appendChild(layer);
-  return layer;
-}
-
-function animatePageSwipeGhost(layer, direction) {
-  if (!layer) return;
-  const width = window.innerWidth || 390;
-  const distance = direction > 0 ? -Math.max(72, width * 0.24) : Math.max(72, width * 0.24);
-  let animated = false;
-  [...layer.children].forEach((el) => {
-    if (typeof el.animate !== 'function') return;
-    animated = true;
-    el.animate([
-      { transform: 'translate3d(0, 0, 0)', opacity: 1 },
-      { transform: `translate3d(${distance}px, 0, 0)`, opacity: 0 },
-    ], {
-      duration: 240,
-      easing: 'cubic-bezier(0.2, 0.82, 0.2, 1)',
-      fill: 'forwards',
-    });
-  });
-  if (!animated) {
-    layer.remove();
-    return;
-  }
-  setTimeout(() => layer.remove(), 260);
-}
-
-function clearPageSwipeFeedback(els) {
-  els.forEach((el) => {
-    el.style.transition = 'none';
-    el.style.transform = '';
-    el.style.opacity = '';
-  });
 }
 
 // 横向滑动切换子 tab。手机以 Touch Events 为主，避免 Pointer Events 被系统滚动吞掉。
 // 记录页从标签开始的快速横滑也能切换；长按 400ms 后进入标签拖动时，手势让给排序。
 function setupSubtabSwipe() {
   let gesture = null;
-
-  const resetVisual = (g) => {
-    if (!g) return;
-    g.els.forEach((el) => {
-      el.style.transition = 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease';
-      el.style.transform = '';
-      el.style.opacity = '';
-      setTimeout(() => { el.style.transition = ''; }, 200);
-    });
-  };
 
   document.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) return;
@@ -1206,7 +1088,6 @@ function setupSubtabSwipe() {
       carouselState: null,
       pendingDx: 0,
       moveRaf: 0,
-      els: config.carousel ? [] : pageSwipeSurfaces(config.pageId),
     };
   }, { passive: true, capture: true });
 
@@ -1228,7 +1109,11 @@ function setupSubtabSwipe() {
     if (gesture.carousel) {
       if (!gesture.carouselStarted) {
         gesture.carouselStarted = true;
-        gesture.carouselState = prepareRecordCarouselDrag(dx);
+        gesture.carouselState = gesture.carousel === 'detail'
+          ? prepareDetailCarouselDrag(dx)
+          : (gesture.carousel === 'stats'
+            ? prepareStatsCarouselDrag(dx)
+            : prepareRecordCarouselDrag(dx));
       }
     }
     gesture.pendingDx = dx;
@@ -1236,8 +1121,9 @@ function setupSubtabSwipe() {
       const active = gesture;
       active.moveRaf = requestAnimationFrame(() => {
         active.moveRaf = 0;
-        if (active.carousel) moveRecordCarousel(active.pendingDx, active.carouselState);
-        else movePageSwipeFeedback(active);
+        if (active.carousel === 'detail') moveDetailCarousel(active.pendingDx, active.carouselState);
+        else if (active.carousel === 'stats') moveStatsCarousel(active.pendingDx, active.carouselState);
+        else moveRecordCarousel(active.pendingDx, active.carouselState);
       });
     }
   }, { passive: false, capture: true });
@@ -1250,7 +1136,7 @@ function setupSubtabSwipe() {
     if (current.axis !== 'x') return;
     const duration = Math.max(1, performance.now() - current.startedAt);
     const speed = Math.abs(current.dx) / duration;
-    if (current.carousel) {
+    if (current.carousel === 'record') {
       moveRecordCarousel(current.dx, current.carouselState);
       const viewport = $('.record-groups-viewport');
       const width = viewport ? viewport.clientWidth : 390;
@@ -1270,17 +1156,46 @@ function setupSubtabSwipe() {
       }
       return;
     }
-    movePageSwipeFeedback(current);
-    if (Math.abs(current.dx) < 56) {
-      resetVisual(current);
+    if (current.carousel === 'detail') {
+      moveDetailCarousel(current.dx, current.carouselState);
+      const viewport = $('#detail-carousel-viewport');
+      const width = viewport ? viewport.clientWidth : 390;
+      const threshold = Math.max(44, Math.min(78, width * 0.18));
+      const distance = Math.abs(current.dx);
+      const shouldMove = distance >= threshold || (distance >= 40 && speed >= 0.5);
+      const idx = DETAIL_TYPE_ORDER.indexOf(state.detailType);
+      const nextIdx = idx + (current.dx < 0 ? 1 : -1);
+      if (Math.abs(current.dx) > 10) {
+        subtabSwipeSuppress = true;
+        setTimeout(() => { subtabSwipeSuppress = false; }, 80);
+      }
+      if (shouldMove && nextIdx >= 0 && nextIdx < DETAIL_TYPE_ORDER.length) {
+        changeDetailType(DETAIL_TYPE_ORDER[nextIdx], { animate: true });
+      } else {
+        syncDetailCarouselLayout(true);
+      }
       return;
     }
-    subtabSwipeSuppress = true;
-    setTimeout(() => { subtabSwipeSuppress = false; }, 80);
-    const ghost = createPageSwipeGhost(current.els);
-    clearPageSwipeFeedback(current.els);
-    performPageSwipe(current.pageId, current.dx < 0 ? 1 : -1, current.dx);
-    animatePageSwipeGhost(ghost, current.dx < 0 ? 1 : -1);
+    if (current.carousel === 'stats') {
+      moveStatsCarousel(current.dx, current.carouselState);
+      const viewport = $('#stats-carousel-viewport');
+      const width = viewport ? viewport.clientWidth : 390;
+      const threshold = Math.max(44, Math.min(78, width * 0.18));
+      const distance = Math.abs(current.dx);
+      const shouldMove = distance >= threshold || (distance >= 40 && speed >= 0.5);
+      const idx = STATS_RANGE_ORDER.indexOf(state.statsRange);
+      const nextIdx = idx + (current.dx < 0 ? 1 : -1);
+      if (Math.abs(current.dx) > 10) {
+        subtabSwipeSuppress = true;
+        setTimeout(() => { subtabSwipeSuppress = false; }, 80);
+      }
+      if (shouldMove && nextIdx >= 0 && nextIdx < STATS_RANGE_ORDER.length) {
+        changeStatsRange(STATS_RANGE_ORDER[nextIdx], { animate: true });
+      } else {
+        syncStatsCarouselLayout(true);
+      }
+      return;
+    }
   };
 
   document.addEventListener('touchend', finish, { capture: true });
@@ -2292,7 +2207,8 @@ $('#undo-btn').addEventListener('click', async () => {
 // 每条统一包一层：kind 说明它来自哪张表，data 是原始记录。
 // 注意 records / notes 两张表的 id 各自自增，一定会撞号，
 // 所以定位一条记录必须用 (kind, id) 这一对，只看 id 会编辑到别的表里去。
-let detailCache = [];
+const detailCacheByType = { expense: [], income: [], notes: [] };
+const detailDataCache = { bills: [], notes: [] };
 
 // 排序 / 筛选 / 时间范围判断都搬到了 js/core.js（纯函数、可单测），这里只做转发。
 // 「某一天」是明细页自己的筛选：只比 dayKey，不用再去改 core 的 rangeWindow
@@ -2338,61 +2254,163 @@ function reactCompanion() {
   }, 1400);
 }
 
-async function renderDetail() {
-  const [bills, notes] = await Promise.all([
-    dbGetAll('records'), dbGetAll('notes'),
-  ]);
-  updateMineCounts(bills.length, notes.length);
-  updateRecordCompanion(bills, notes);
-  const verEl = $('#mine-version');
-  if (verEl) verEl.textContent = BUILD_VERSION;
+function ensureDetailPanes() {
+  const track = $('#detail-carousel-track');
+  if (!track || track.children.length === 3) return;
+  track.innerHTML = '';
+  DETAIL_TYPE_ORDER.forEach((type) => {
+    const pane = document.createElement('section');
+    pane.className = 'detail-pane';
+    pane.dataset.detailType = type;
+    pane.innerHTML = `
+      <div class="detail-list list"></div>
+      <div class="detail-empty empty-state hidden">
+        <div class="empty-scene">
+          <div class="empty-notebook"></div>
+          <img class="empty-cat" src="./icons/xiaoke-ip-write.png" alt=""
+            loading="lazy" decoding="async">
+        </div>
+        <div class="empty-text"></div>
+        <button class="empty-action go-record" type="button">去记一笔</button>
+      </div>`;
+    track.appendChild(pane);
+  });
+}
 
-  // 没手动选过类型时，跟着最近一条记录走
-  if (!state.detailTypeManual) state.detailType = latestEntryType(bills, notes);
-  syncTypeButtons();
+function detailPaneFor(type) {
+  return document.querySelector(`.detail-pane[data-detail-type="${type}"]`);
+}
 
-  const type = state.detailType;
-  const range = state.detailRange;
+const DETAIL_CAROUSEL_GAP = 12;
 
-  // 分类被删掉 / 改名后，旧的筛选值会失效 → 自动回到「全部分类」
-  if (state.detailCategory && !detailCatsForType().some((c) => c.name === state.detailCategory)) {
-    state.detailCategory = '';
-    state.detailSearch = '';
-    prefs.setValue('detail-category', '');
+function setSwitchIndicator(box, indexFloat, animate) {
+  const indicator = box && box.querySelector('.switch-indicator');
+  const buttons = box ? [...box.querySelectorAll('button')] : [];
+  if (!indicator || buttons.length < 2) return;
+  const index = Math.max(0, Math.min(buttons.length - 1, indexFloat));
+  const leftIndex = Math.floor(index);
+  const rightIndex = Math.min(buttons.length - 1, leftIndex + 1);
+  const blend = index - leftIndex;
+  const left = buttons[leftIndex].offsetLeft
+    + (buttons[rightIndex].offsetLeft - buttons[leftIndex].offsetLeft) * blend;
+  const width = buttons[leftIndex].offsetWidth
+    + (buttons[rightIndex].offsetWidth - buttons[leftIndex].offsetWidth) * blend;
+  indicator.style.transition = animate
+    ? 'transform 0.28s cubic-bezier(0.2, 0.82, 0.2, 1), width 0.22s ease'
+    : 'none';
+  indicator.style.width = `${width}px`;
+  indicator.style.transform = `translate3d(${left}px, 0, 0)`;
+}
+
+function detailCarouselElements() {
+  const viewport = $('#detail-carousel-viewport');
+  const track = $('#detail-carousel-track');
+  if (!viewport || !track) return null;
+  const panes = DETAIL_TYPE_ORDER.map(detailPaneFor);
+  if (panes.some((el) => !el)) return null;
+  return { viewport, track, panes };
+}
+
+function syncDetailCarouselLayout(animate = false) {
+  const carousel = detailCarouselElements();
+  if (!carousel) return;
+  const idx = Math.max(0, DETAIL_TYPE_ORDER.indexOf(state.detailType));
+  const width = carousel.viewport.clientWidth;
+  if (!width) return;
+  const step = width + DETAIL_CAROUSEL_GAP;
+  carousel.track.style.transition = animate
+    ? 'transform 0.28s cubic-bezier(0.2, 0.82, 0.2, 1)'
+    : 'none';
+  carousel.track.style.transform = `translate3d(${-idx * step}px, 0, 0)`;
+  carousel.viewport.style.transition = animate ? 'height 0.18s ease' : 'none';
+  carousel.viewport.style.height = `${carousel.panes[idx].getBoundingClientRect().height}px`;
+  setSwitchIndicator($('#type-switch'), idx, animate);
+}
+
+function prepareDetailCarouselDrag(dx) {
+  const carousel = detailCarouselElements();
+  if (!carousel) return null;
+  const idx = Math.max(0, DETAIL_TYPE_ORDER.indexOf(state.detailType));
+  const neighborIdx = dx < 0 ? idx + 1 : idx - 1;
+  const currentH = carousel.panes[idx].getBoundingClientRect().height;
+  const neighborH = neighborIdx >= 0 && neighborIdx < carousel.panes.length
+    ? carousel.panes[neighborIdx].getBoundingClientRect().height
+    : 0;
+  const step = carousel.viewport.clientWidth + DETAIL_CAROUSEL_GAP;
+  carousel.track.style.transition = 'none';
+  carousel.viewport.style.transition = 'height 0.1s ease';
+  carousel.viewport.style.height = `${Math.max(currentH, neighborH)}px`;
+  const switchBox = $('#type-switch');
+  const indicator = switchBox && switchBox.querySelector('.switch-indicator');
+  const buttons = switchBox ? [...switchBox.querySelectorAll('button')] : [];
+  if (indicator) indicator.style.transition = 'none';
+  return {
+    ...carousel,
+    idx,
+    step,
+    indicator,
+    buttons: buttons.map((b) => ({ left: b.offsetLeft, width: b.offsetWidth })),
+  };
+}
+
+function moveDetailCarousel(dx, dragState) {
+  if (!dragState) return;
+  const { idx, step, track, indicator, buttons } = dragState;
+  let move = dx;
+  if ((idx === 0 && dx > 0) || (idx === DETAIL_TYPE_ORDER.length - 1 && dx < 0)) {
+    move = dx * 0.28;
   }
+  track.style.transform = `translate3d(${-idx * step + move}px, 0, 0)`;
+  if (indicator && buttons.length > 1) {
+    const index = Math.max(0, Math.min(buttons.length - 1, idx - move / step));
+    const lo = Math.floor(index);
+    const hi = Math.min(buttons.length - 1, lo + 1);
+    const blend = index - lo;
+    const left = buttons[lo].left + (buttons[hi].left - buttons[lo].left) * blend;
+    const width = buttons[lo].width + (buttons[hi].width - buttons[lo].width) * blend;
+    indicator.style.width = `${width}px`;
+    indicator.style.transform = `translate3d(${left}px, 0, 0)`;
+  }
+}
 
+function detailCategoryFor(type) {
+  return state.detailCategory && detailCatsForType(type).some((c) => c.name === state.detailCategory)
+    ? state.detailCategory
+    : '';
+}
+
+function detailEntriesFor(type, bills, notes, range, category, searchText) {
   const isNote = type === 'notes';
-  syncDetailSearchBar(type);
   const kind = isNote ? 'notes' : 'bills';
   const wanted = type === 'income' ? 'income' : 'expense';
   const baseRaw = (isNote ? notes : bills).filter((x) => inDetailTime(x.date)
-    // 支出 / 收入 各看各的（老数据没有 kind，一律当支出）
     && (isNote || (x.kind === 'income' ? 'income' : 'expense') === wanted)
-    // 分类筛选：空 = 全部分类
-    && (!state.detailCategory || (x.category || '') === state.detailCategory));
+    && (!category || (x.category || '') === category));
   const baseSorted = sortByMode(baseRaw, 'time', isNote ? 'note' : 'expense', (x) => x.category);
-  const searchText = String(state.detailSearch || '').trim();
-  const searchNeedle = searchText.toLocaleLowerCase();
-  const sortedRaw = searchNeedle
-    ? baseSorted.filter((item) => matchesDetailSearch(item, type, searchNeedle))
+  const needle = String(searchText || '').trim().toLocaleLowerCase();
+  const sorted = needle
+    ? baseSorted.filter((item) => matchesDetailSearch(item, type, needle))
     : baseSorted;
-  const entries = sortedRaw.map((x) => ({ kind, data: x }));
+  return {
+    entries: sorted.map((x) => ({ kind, data: x })),
+    baseCount: baseSorted.length,
+    searchText: String(searchText || '').trim(),
+  };
+}
 
-  detailCache = entries;
-  syncDetailFilterLabel();
-  syncFilterSheet();
-
-  const box = $('#detail-list');
-  const empty = $('#detail-empty');
-  const pageIp = $('#detail-page-ip');
+function renderDetailPane(type, data, range, category) {
+  const pane = detailPaneFor(type);
+  if (!pane) return;
+  const box = pane.querySelector('.detail-list');
+  const empty = pane.querySelector('.detail-empty');
+  const isNote = type === 'notes';
   box.innerHTML = '';
-  box.classList.toggle('note-category-list', isNote && !!state.detailCategory);
+  box.classList.toggle('note-category-list', isNote && !!category);
 
-  if (!entries.length) {
-    if (pageIp) pageIp.classList.add('hidden');
-    if (searchNeedle && baseSorted.length) {
+  if (!data.entries.length) {
+    if (data.searchText && data.baseCount) {
       box.style.display = 'flex';
-      box.appendChild(detailSearchEmpty(searchText));
+      box.appendChild(detailSearchEmpty(data.searchText));
       empty.classList.add('hidden');
       empty.style.display = 'none';
       return;
@@ -2400,24 +2418,63 @@ async function renderDetail() {
     box.style.display = 'none';
     empty.classList.remove('hidden');
     empty.style.display = 'flex';
-    renderDetailEmpty(type, range, state.detailCategory);
+    renderDetailEmpty(empty, type, range, category);
     return;
   }
-  if (pageIp) pageIp.classList.remove('hidden');
   box.style.display = 'flex';
   empty.classList.add('hidden');
   empty.style.display = 'none';
-
-  // 选中具体顺手记分类：直接铺紧凑列表，不出现日期或分类标题
-  if (isNote && state.detailCategory) {
-    entries.forEach((entry) => box.appendChild(entryRow(entry, true, true)));
+  if (isNote && category) {
+    data.entries.forEach((entry) => box.appendChild(entryRow(entry, true, true)));
     return;
   }
-
-  // 明细只按天分组；按分类看数据是统计页的职责
-  groupBy(entries, (e) => dayKey(e.data.date)).forEach((items) => {
+  groupBy(data.entries, (e) => dayKey(e.data.date)).forEach((items) => {
     box.appendChild(dayGroupBlock(items));
   });
+}
+
+async function renderDetail() {
+  const [bills, notes] = await Promise.all([
+    dbGetAll('records'), dbGetAll('notes'),
+  ]);
+  detailDataCache.bills = bills;
+  detailDataCache.notes = notes;
+  updateMineCounts(bills.length, notes.length);
+  updateRecordCompanion(bills, notes);
+  const verEl = $('#mine-version');
+  if (verEl) verEl.textContent = BUILD_VERSION;
+
+  if (!state.detailTypeManual) state.detailType = latestEntryType(bills, notes);
+  ensureDetailPanes();
+  syncTypeButtons();
+  syncDetailSearchBar(state.detailType);
+
+  if (state.detailCategory && !detailCatsForType(state.detailType).some((c) => c.name === state.detailCategory)) {
+    state.detailCategory = '';
+    state.detailSearch = '';
+    prefs.setValue('detail-category', '');
+  }
+
+  renderAllDetailPanes();
+}
+
+function renderAllDetailPanes({ sync = true } = {}) {
+  const { bills, notes } = detailDataCache;
+  const range = state.detailRange;
+  DETAIL_TYPE_ORDER.forEach((type) => {
+    const category = detailCategoryFor(type);
+    const search = type === state.detailType ? state.detailSearch : '';
+    const data = detailEntriesFor(type, bills, notes, range, category, search);
+    detailCacheByType[type] = data.entries;
+    renderDetailPane(type, data, range, category);
+  });
+
+  const activeEntries = detailCacheByType[state.detailType] || [];
+  const pageIp = $('#detail-page-ip');
+  if (pageIp) pageIp.classList.toggle('hidden', !activeEntries.length);
+  syncDetailFilterLabel();
+  syncFilterSheet();
+  if (sync) syncDetailCarouselLayout(false);
 }
 
 function matchesDetailSearch(item, type, needle) {
@@ -2502,7 +2559,7 @@ function entryRow(entry, hideCatName, hideTime = false) {
 // 空列表提示语：分清楚是"筛出来是空的"还是"本来就没有"
 /* 空列表时该显示什么。
  * 不只是"没有数据"，还要说清楚**这里是什么**、**我该干嘛**。 */
-function renderDetailEmpty(type, range, category) {
+function renderDetailEmpty(empty, type, range, category) {
   const scope = range === 'all' ? '' : '这个范围里';
   let text = '';
   let action = '去记一笔';
@@ -2517,12 +2574,12 @@ function renderDetailEmpty(type, range, category) {
     text = scope ? '这个范围里还没有顺手记' : '还没有顺手记。\n\n顺手记是没有金额的那些：待办、密码、备忘。点一下对应的分类记一句就行。';
   }
 
-  const cat = $('#detail-empty-cat');
+  const cat = empty.querySelector('.empty-cat');
   if (cat) cat.src = type === 'expense'
     ? './icons/xiaoke-ip-write.png'
     : './icons/xiaoke-ip-think.png';
-  $('#detail-empty-text').textContent = text;
-  $('#detail-empty-action').textContent = action;
+  empty.querySelector('.empty-text').textContent = text;
+  empty.querySelector('.empty-action').textContent = action;
 }
 
 // groupBy / dayKey / fmtDayLabel 也都在 js/core.js
@@ -2621,7 +2678,7 @@ function dayGroupBlock(entries) {
 /* ---------- 记账条目编辑（改金额 / 分类 / 备注） ---------- */
 /* 明细列表只绑这一次：点行本身或点「编辑」都是编辑，点「删除」是删除。
    记账 / 顺手记两张表的 id 会撞号，所以按 (kind, id) 找。 */
-$('#detail-list').addEventListener('click', async (e) => {
+$('#page-detail').addEventListener('click', async (e) => {
   if (rowSwipeSuppress) return;
   const row = e.target.closest('.list-item');
   if (!row) return;
@@ -2664,7 +2721,9 @@ $('#detail-list').addEventListener('click', async (e) => {
 function findEntry(row) {
   const id = Number(row.dataset.id);
   const kind = row.dataset.kind;
-  return detailCache.find((x) => x.kind === kind && Number(x.data.id) === id) || null;
+  const type = row.closest('.detail-pane')?.dataset.detailType || state.detailType;
+  return (detailCacheByType[type] || [])
+    .find((x) => x.kind === kind && Number(x.data.id) === id) || null;
 }
 
 // 删除一条记账（ask=false 用于左滑删除，靠撤销兜底）
@@ -3820,50 +3879,12 @@ document.querySelectorAll('.sort-switch').forEach((box) => {
   });
 });
 
-function statsSwipeSurfaces() {
-  return [$('.stat-card'), ...document.querySelectorAll('#page-stats .stat-section')]
-    .filter((el) => el && getComputedStyle(el).display !== 'none');
-}
-
-async function applyStatsRange(nextRange) {
+async function applyStatsRange(nextRange, { animate = false } = {}) {
   state.statsRange = nextRange;
   state.statsDay = 0;
   state.statsEndDay = 0;
-  await renderStats();
   syncSortButtons();
-}
-
-const SUBTAB_ENTER_MS = 240;
-
-function playSubtabEnter(surfaces, direction, swipeDistance) {
-  const visible = surfaces.filter(Boolean);
-  if (!visible.length) return;
-  const enterOffset = swipeDistance
-    ? Math.max(28, Math.min((window.innerWidth || 390) * 0.26, Math.abs(swipeDistance) * 0.48))
-    : 18;
-  visible.forEach((el) => {
-    el.classList.remove('subtab-enter-right', 'subtab-enter-left');
-    el.style.removeProperty('--subtab-shift');
-    el.style.transition = 'none';
-    el.style.transform = '';
-    el.style.opacity = '';
-  });
-  // 先清掉上一帧的 inline transform，再开始入场，避免动画结束后残留中间位移。
-  void document.body.offsetHeight;
-  visible.forEach((el) => {
-    el.style.removeProperty('transition');
-    el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
-    el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
-  });
-  setTimeout(() => {
-    visible.forEach((el) => {
-      el.classList.remove('subtab-enter-right', 'subtab-enter-left');
-      el.style.removeProperty('--subtab-shift');
-      el.style.transform = '';
-      el.style.opacity = '';
-      el.style.transition = '';
-    });
-  }, SUBTAB_ENTER_MS + 30);
+  syncStatsCarouselLayout(animate);
 }
 
 function changeStatsRange(nextRange, { animate = false, direction = 1, swipeDistance = 0 } = {}) {
@@ -3872,17 +3893,15 @@ function changeStatsRange(nextRange, { animate = false, direction = 1, swipeDist
   const reduceMotion = typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!animate || reduceMotion) {
-    applyStatsRange(nextRange);
+    applyStatsRange(nextRange, { animate: false });
     return;
   }
 
   statsRangeAnimating = true;
-  applyStatsRange(nextRange).then(() => {
-    const nextSurfaces = statsSwipeSurfaces();
-    playSubtabEnter(nextSurfaces, direction, swipeDistance);
+  applyStatsRange(nextRange, { animate: true }).then(() => {
     setTimeout(() => {
       statsRangeAnimating = false;
-    }, SUBTAB_ENTER_MS + 30);
+    }, 290);
   }).catch(() => {
     statsRangeAnimating = false;
   });
@@ -3912,13 +3931,7 @@ function syncTypeButtons() {
   });
 }
 
-function detailSwipeSurfaces() {
-  return ['#detail-list', '#detail-empty']
-    .map((sel) => $(sel))
-    .filter((el) => el && getComputedStyle(el).display !== 'none');
-}
-
-async function applyDetailType(nextType, { resetScroll = true } = {}) {
+async function applyDetailType(nextType, { animate = false, resetScroll = true } = {}) {
   state.detailSearch = '';
   state.detailType = nextType;
   state.detailTypeManual = true; // 手动选过就以他为准，别再被"最近一条记录"带跑
@@ -3930,7 +3943,9 @@ async function applyDetailType(nextType, { resetScroll = true } = {}) {
     prefs.setValue('detail-category', '');
   }
   syncTypeButtons();
-  await renderDetail();
+  syncDetailSearchBar(nextType);
+  renderAllDetailPanes({ sync: false });
+  syncDetailCarouselLayout(animate);
   if (resetScroll) window.scrollTo({ top: 0 });
 }
 
@@ -3945,25 +3960,23 @@ function changeDetailType(nextType, {
   const reduceMotion = typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!animate || reduceMotion) {
-    applyDetailType(nextType, { resetScroll });
+    applyDetailType(nextType, { animate: false, resetScroll });
     return;
   }
 
   detailTypeAnimating = true;
-  applyDetailType(nextType, { resetScroll }).then(() => {
-    const nextSurfaces = detailSwipeSurfaces();
-    playSubtabEnter(nextSurfaces, direction, swipeDistance);
+  applyDetailType(nextType, { animate: true, resetScroll }).then(() => {
     setTimeout(() => {
       detailTypeAnimating = false;
-    }, SUBTAB_ENTER_MS + 30);
+    }, 290);
   }).catch(() => {
     detailTypeAnimating = false;
   });
 }
 
 // 当前类型对应的分类（支出 / 收入 / 顺手记）
-function detailCatsForType() {
-  return state.detailType === 'notes' ? topCatsOfType('note') : topCatsOfKind(state.detailType);
+function detailCatsForType(type = state.detailType) {
+  return type === 'notes' ? topCatsOfType('note') : topCatsOfKind(type);
 }
 
 // 具体某天的短标签；跨年时带年份
@@ -4103,7 +4116,7 @@ $('#detail-search-input').addEventListener('input', (e) => {
 });
 
 $('#detail-search-clear').addEventListener('click', resetDetailSearch);
-$('#detail-list').addEventListener('click', (e) => {
+$('#page-detail').addEventListener('click', (e) => {
   if (!e.target.closest('[data-clear-detail-search]')) return;
   resetDetailSearch();
 });
@@ -4502,12 +4515,15 @@ $('#remind-sheet').addEventListener('click', (e) => {
 });
 
 // 点分组标题折叠 / 展开（状态会记在本机，刷新后还在）
-$('#detail-list').addEventListener('click', (e) => {
+$('#page-detail').addEventListener('click', (e) => {
   const head = e.target.closest('.cat-group-head');
   if (!head) return;
   const block = head.closest('.cat-group-block');
   if (!block) return;
   block.classList.toggle('collapsed', toggleGroupCollapsed(block.dataset.groupKey));
+});
+$('#page-detail').addEventListener('click', (e) => {
+  if (e.target.closest('.detail-pane .go-record')) switchTab('page-record');
 });
 
 /* ---------- 9. Tab 切换 ---------- */
@@ -4552,54 +4568,172 @@ function returnToRecordExpense() {
 }
 
 /* ---------- 9.1 统计页 ---------- */
-async function renderStats() {
-  if (state.statsRange === 'day' && !state.statsDay) state.statsRange = 'today';
-  if (state.statsRange === 'day' && !state.statsEndDay) state.statsEndDay = state.statsDay;
-  const [records, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
-  const customRange = state.statsRange === 'day'
+const STATS_PANE_RANGES = [...STATS_RANGE_ORDER, 'day'];
+
+function ensureStatsPanes() {
+  const track = $('#stats-carousel-track');
+  if (!track || track.children.length === STATS_PANE_RANGES.length) return;
+  track.innerHTML = '';
+  STATS_PANE_RANGES.forEach((range) => {
+    const pane = document.createElement('section');
+    pane.className = 'stats-pane';
+    pane.dataset.range = range;
+    pane.innerHTML = `
+      <div class="stat-card">
+        <div class="stat-summary">
+          <div class="stat-item">
+            <div class="stat-item-label stat-label"></div>
+            <div class="stat-item-value stat-expense">¥0</div>
+          </div>
+          <div class="stat-item">
+            <div class="stat-item-label stat-label-income"></div>
+            <div class="stat-item-value income stat-income">¥0</div>
+          </div>
+          <div class="stat-item">
+            <div class="stat-item-label">结余</div>
+            <div class="stat-item-value balance stat-balance">¥0</div>
+          </div>
+        </div>
+        <div class="stat-sub stat-note-count">顺手记 0 条</div>
+      </div>
+      <div class="stat-section stat-cats-section">
+        <div class="stat-section-head">
+          <div class="stat-section-title"><span class="stat-cats-title">花在哪</span><span class="stat-section-sub stat-cats-total"></span></div>
+          <div class="type-switch stat-switch stat-cat-switch">
+            <button class="type-btn active" data-stat-type="expense">支出</button>
+            <button class="type-btn" data-stat-type="income">收入</button>
+          </div>
+        </div>
+        <div class="stat-cats"></div>
+        <div class="stat-cats-empty empty-state hidden">
+          <div class="stat-empty-scene">
+            <div class="stat-mini-bars"><i></i><i></i><i></i><i></i></div>
+            <img class="stat-empty-cat" src="./icons/xiaoke-ip-sleep.png" alt=""
+              loading="lazy" decoding="async">
+          </div>
+          <div class="empty-text">这个范围里还没有支出</div>
+        </div>
+      </div>
+      <div class="stat-section stat-days-section">
+        <div class="stat-section-title">每天花了多少</div>
+        <div class="stat-days-picker" aria-live="polite"></div>
+        <div class="stat-days"></div>
+        <div class="stat-days-footer"></div>
+      </div>`;
+    track.appendChild(pane);
+  });
+}
+
+function statsPaneFor(range) {
+  return document.querySelector(`.stats-pane[data-range="${range}"]`);
+}
+
+function statsCarouselElements() {
+  const viewport = $('#stats-carousel-viewport');
+  const track = $('#stats-carousel-track');
+  if (!viewport || !track) return null;
+  const panes = STATS_PANE_RANGES.map(statsPaneFor);
+  if (panes.some((el) => !el)) return null;
+  return { viewport, track, panes };
+}
+
+function syncStatsCarouselLayout(animate = false) {
+  const carousel = statsCarouselElements();
+  if (!carousel) return;
+  const idx = Math.max(0, STATS_PANE_RANGES.indexOf(state.statsRange));
+  const width = carousel.viewport.clientWidth;
+  if (!width) return;
+  const step = width + 12;
+  carousel.track.style.transition = animate
+    ? 'transform 0.28s cubic-bezier(0.2, 0.82, 0.2, 1)'
+    : 'none';
+  carousel.track.style.transform = `translate3d(${-idx * step}px, 0, 0)`;
+  carousel.viewport.style.transition = animate ? 'height 0.18s ease' : 'none';
+  carousel.viewport.style.height = `${carousel.panes[idx].getBoundingClientRect().height}px`;
+  setSwitchIndicator(document.querySelector('.stats-range-bar .sort-switch'), idx, animate);
+}
+
+function prepareStatsCarouselDrag(dx) {
+  const carousel = statsCarouselElements();
+  if (!carousel) return null;
+  const idx = Math.max(0, STATS_PANE_RANGES.indexOf(state.statsRange));
+  const neighborIdx = dx < 0 ? idx + 1 : idx - 1;
+  const currentH = carousel.panes[idx].getBoundingClientRect().height;
+  const neighborH = neighborIdx >= 0 && neighborIdx < carousel.panes.length
+    ? carousel.panes[neighborIdx].getBoundingClientRect().height
+    : 0;
+  const step = carousel.viewport.clientWidth + 12;
+  carousel.track.style.transition = 'none';
+  carousel.viewport.style.transition = 'height 0.1s ease';
+  carousel.viewport.style.height = `${Math.max(currentH, neighborH)}px`;
+  return { ...carousel, idx, step };
+}
+
+function moveStatsCarousel(dx, dragState) {
+  if (!dragState) return;
+  const { idx, step, track } = dragState;
+  let move = dx;
+  if ((idx === 0 && dx > 0) || (idx >= STATS_RANGE_ORDER.length - 1 && dx < 0)) {
+    move = dx * 0.28;
+  }
+  track.style.transform = `translate3d(${-idx * step + move}px, 0, 0)`;
+  setSwitchIndicator(document.querySelector('.stats-range-bar .sort-switch'), idx - move / step, false);
+}
+
+function renderStatsPane(range, records, notes) {
+  const pane = statsPaneFor(range);
+  if (!pane) return;
+  const customRange = range === 'day'
     ? { from: state.statsDay, to: state.statsEndDay || state.statsDay }
     : undefined;
-  const rangeNow = customRange;
-  const singleDay = state.statsRange === 'today'
-    || (state.statsRange === 'day' && dayKey(state.statsDay) === dayKey(state.statsEndDay || state.statsDay));
-  const s = Core.summarize(records, state.statsRange, rangeNow);
-
-  const rangeText = state.statsRange === 'day'
+  const singleDay = range === 'today'
+    || (range === 'day' && dayKey(state.statsDay) === dayKey(state.statsEndDay || state.statsDay));
+  const s = Core.summarize(records, range, customRange);
+  const rangeText = range === 'day'
     ? (singleDay ? fmtDayShort(state.statsDay) : '区间')
-    : (Core.RANGE_LABELS[state.statsRange] || '');
-  $('#stat-label').textContent = `${rangeText}支出`;
-  $('#stat-label-income').textContent = `${rangeText}收入`;
-  $('#stat-expense').textContent = `¥${fmtAmount(s.expenseTotal)}`;
-  $('#stat-income').textContent = `¥${fmtAmount(s.incomeTotal)}`;
-  // 负数写成 -¥12 而不是 ¥-12
-  $('#stat-balance').textContent = `${s.balance < 0 ? '-' : ''}¥${fmtAmount(Math.abs(s.balance))}`;
-  // 顺手记没有金额可算，但"记了多少条"还是有人想知道，放一行就够，不做图表
-  const noteCount = notes.filter((n) => inRange(n.date, state.statsRange, rangeNow)).length;
-  $('#stat-note-count').textContent = state.statsRange === 'day' && !singleDay
+    : (Core.RANGE_LABELS[range] || '');
+  pane.querySelector('.stat-label').textContent = `${rangeText}支出`;
+  pane.querySelector('.stat-label-income').textContent = `${rangeText}收入`;
+  pane.querySelector('.stat-expense').textContent = `¥${fmtAmount(s.expenseTotal)}`;
+  pane.querySelector('.stat-income').textContent = `¥${fmtAmount(s.incomeTotal)}`;
+  pane.querySelector('.stat-balance').textContent =
+    `${s.balance < 0 ? '-' : ''}¥${fmtAmount(Math.abs(s.balance))}`;
+  const noteCount = notes.filter((n) => inRange(n.date, range, customRange)).length;
+  pane.querySelector('.stat-note-count').textContent = range === 'day' && !singleDay
     ? `${fmtRangeShort(state.statsDay, state.statsEndDay)} · 顺手记 ${noteCount} 条`
     : `顺手记 ${noteCount} 条`;
 
   const isIncome = state.statsCatType === 'income';
   const total = isIncome ? s.incomeTotal : s.expenseTotal;
-  $('#stat-cats-title').textContent = isIncome ? '从哪来' : '花在哪';
-  $('#stat-cats-total').textContent = total > 0 ? `共 ¥${fmtAmount(total)}` : '';
-  syncStatsCatSwitch();
-  syncSortButtons();
-  renderStatCats(isIncome ? s.byCategoryIncome : s.byCategory, isIncome ? 'income' : 'expense');
-  $('#stat-days-section').classList.toggle('hidden', singleDay);
-  renderStatDays(s.byDay);
-}
-
-function syncStatsCatSwitch() {
-  document.querySelectorAll('#stat-cat-switch .type-btn').forEach((b) => {
+  pane.querySelector('.stat-cats-title').textContent = isIncome ? '从哪来' : '花在哪';
+  pane.querySelector('.stat-cats-total').textContent = total > 0 ? `共 ¥${fmtAmount(total)}` : '';
+  pane.querySelectorAll('.stat-cat-switch .type-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.statType === state.statsCatType);
   });
+  renderStatCats(pane, isIncome ? s.byCategoryIncome : s.byCategory, isIncome ? 'income' : 'expense');
+  pane.querySelector('.stat-days-section').classList.toggle('hidden', singleDay);
+  renderStatDays(pane, s.byDay);
 }
 
-$('#stat-cat-switch').addEventListener('click', (e) => {
-  const btn = e.target.closest('.type-btn');
-  if (!btn) return;
-  state.statsCatType = btn.dataset.statType;
+async function renderStats() {
+  if (state.statsRange === 'day' && !state.statsDay) state.statsRange = 'today';
+  if (state.statsRange === 'day' && !state.statsEndDay) state.statsEndDay = state.statsDay;
+  const [records, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+  ensureStatsPanes();
+  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, notes));
+  if (state.statsRange === 'day') renderStatsPane('day', records, notes);
+  const activePane = statsPaneFor(state.statsRange);
+  const activeHasCats = activePane && !activePane.querySelector('.stat-cats').classList.contains('hidden');
+  const pageIp = $('#stats-page-ip');
+  if (pageIp) pageIp.classList.toggle('hidden', !activeHasCats);
+  syncSortButtons();
+  syncStatsCarouselLayout(false);
+}
+
+$('#page-stats').addEventListener('click', (e) => {
+  const catBtn = e.target.closest('[data-stat-type]');
+  if (!catBtn) return;
+  state.statsCatType = catBtn.dataset.statType;
   prefs.setValue('stats-cat-type', state.statsCatType);
   renderStats();
 });
@@ -4611,22 +4745,21 @@ function statCatOf(name, isIncome) {
     || { name: name || '未分类', icon: '📦' };
 }
 
-function renderStatCats(list, type) {
+function renderStatCats(pane, list, type) {
   const isIncome = type === 'income';
-  const box = $('#stat-cats');
+  const box = pane.querySelector('.stat-cats');
   box.innerHTML = '';
   const hasData = list.length > 0;
-  const pageIp = $('#stats-page-ip');
-  if (pageIp) pageIp.classList.toggle('hidden', !hasData);
   box.classList.toggle('hidden', !hasData);
-  $('#stat-cats-empty').classList.toggle('hidden', hasData);
-  const emptyCat = $('#stat-cats-empty-cat');
+  pane.querySelector('.stat-cats-empty').classList.toggle('hidden', hasData);
+  const emptyCat = pane.querySelector('.stat-cats-empty .stat-empty-cat');
   if (emptyCat && !hasData) {
     emptyCat.src = isIncome
       ? './icons/xiaoke-ip-think.png'
       : './icons/xiaoke-ip-sleep.png';
   }
-  $('#stat-cats-empty-text').textContent = isIncome ? '这个范围里还没有收入' : '这个范围里还没有支出';
+  pane.querySelector('.stat-cats-empty .empty-text').textContent =
+    isIncome ? '这个范围里还没有收入' : '这个范围里还没有支出';
   if (!hasData) return;
 
   // 超过 6 块会看不出区别：前 5 个 + 其他（和已确认的方案一致）
@@ -4712,10 +4845,10 @@ function renderStatCats(list, type) {
   box.appendChild(wrap);
 }
 
-function renderStatDays(days) {
-  const box = $('#stat-days');
-  const footer = $('#stat-days-footer');
-  const picker = $('#stat-days-picker');
+function renderStatDays(pane, days) {
+  const box = pane.querySelector('.stat-days');
+  const footer = pane.querySelector('.stat-days-footer');
+  const picker = pane.querySelector('.stat-days-picker');
   box.innerHTML = '';
   footer.innerHTML = '';
   picker.innerHTML = '';
@@ -5262,9 +5395,6 @@ $('#note-modal-cancel').addEventListener('click', closeNoteModal);
       showUndo('10 秒后会弹一条测试提醒', null, { noUndo: true });
     });
     syncNotifyState();
-
-    // 明细页空状态上的「去记一笔」
-    $('#detail-empty-action').addEventListener('click', () => switchTab('page-record'));
 
     // 首次进入先把明细页渲染一遍（角标、我的页条数都靠它初始化）
     await renderDetail();

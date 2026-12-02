@@ -6,13 +6,13 @@
   <meta name="theme-color" content="#FAF1EB" />
   <meta name="description" content="小可秒记 - 完全由你说了算的快速记录应用" />
   <!-- 当前构建号：页面里的自动更新检查会拿它和服务器上的 index.html 比对 -->
-  <meta name="app-build" content="126" />
+  <meta name="app-build" content="127" />
   <title>小可秒记</title>
-  <link rel="manifest" href="./manifest.json?v=126" />
-  <link rel="icon" href="./icons/icon-192.png?v=126" type="image/png" />
-  <link rel="preload" as="image" href="./icons/xiaoke-ip-idle.png?v=126" fetchpriority="high" />
+  <link rel="manifest" href="./manifest.json?v=127" />
+  <link rel="icon" href="./icons/icon-192.png?v=127" type="image/png" />
+  <link rel="preload" as="image" href="./icons/xiaoke-ip-idle.png?v=127" fetchpriority="high" />
   <!-- iOS 加到主屏幕：它**不认 SVG**，必须有 PNG，否则桌面上的图标是空白/截图 -->
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png?v=126" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png?v=127" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="秒记" />
@@ -109,7 +109,7 @@
       to { transform: rotate(360deg); }
     }
   </style>
-  <link rel="stylesheet" href="./css/style.css?v=126" />
+  <link rel="stylesheet" href="./css/style.css?v=127" />
 </head>
 <body>
   <div id="boot-screen" role="status" aria-live="polite">
@@ -203,6 +203,7 @@
     <!-- 吸顶筛选栏：左边选类型（一级），右边只有一个筛选入口（二级） -->
     <div class="filter-bar">
       <div class="type-switch" id="type-switch">
+        <span class="switch-indicator" aria-hidden="true"></span>
         <button class="type-btn active" data-type="expense">支出</button>
         <button class="type-btn" data-type="income">收入</button>
         <button class="type-btn" data-type="notes">顺手记</button>
@@ -224,15 +225,8 @@
         <button type="button" id="detail-search-clear" class="detail-search-clear hidden" aria-label="清除搜索">×</button>
       </div>
     </div>
-    <div id="detail-list" class="list"></div>
-    <div id="detail-empty" class="empty-state hidden">
-      <div class="empty-scene">
-        <div class="empty-notebook"></div>
-        <img class="empty-cat" id="detail-empty-cat" src="./icons/xiaoke-ip-write.png" alt=""
-          loading="lazy" decoding="async">
-      </div>
-      <div class="empty-text" id="detail-empty-text"></div>
-      <button class="empty-action" id="detail-empty-action" type="button">去记一笔</button>
+    <div class="detail-carousel-viewport" id="detail-carousel-viewport">
+      <div class="detail-carousel-track" id="detail-carousel-track"></div>
     </div>
   </section>
 
@@ -245,6 +239,7 @@
     </div>
     <div class="stats-range-bar">
       <div class="sort-switch" data-list="stats">
+        <span class="switch-indicator" aria-hidden="true"></span>
         <button class="sort-btn active" data-range="today">今日</button>
         <button class="sort-btn" data-range="week">本周</button>
         <button class="sort-btn" data-range="thisMonth">本月</button>
@@ -253,48 +248,8 @@
       </div>
     </div>
 
-    <div class="stat-card">
-      <div class="stat-summary">
-        <div class="stat-item">
-          <div class="stat-item-label" id="stat-label">本月支出</div>
-          <div class="stat-item-value" id="stat-expense">¥0</div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-item-label" id="stat-label-income">本月收入</div>
-          <div class="stat-item-value income" id="stat-income">¥0</div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-item-label">结余</div>
-          <div class="stat-item-value balance" id="stat-balance">¥0</div>
-        </div>
-      </div>
-      <div class="stat-sub" id="stat-note-count">顺手记 0 条</div>
-    </div>
-
-    <div class="stat-section">
-      <div class="stat-section-head">
-        <div class="stat-section-title"><span id="stat-cats-title">花在哪</span><span class="stat-section-sub" id="stat-cats-total"></span></div>
-        <div class="type-switch stat-switch" id="stat-cat-switch">
-          <button class="type-btn active" data-stat-type="expense">支出</button>
-          <button class="type-btn" data-stat-type="income">收入</button>
-        </div>
-      </div>
-      <div id="stat-cats" class="stat-cats"></div>
-      <div id="stat-cats-empty" class="empty-state hidden">
-        <div class="stat-empty-scene">
-          <div class="stat-mini-bars"><i></i><i></i><i></i><i></i></div>
-          <img class="stat-empty-cat" id="stat-cats-empty-cat" src="./icons/xiaoke-ip-sleep.png" alt=""
-            loading="lazy" decoding="async">
-        </div>
-        <div class="empty-text" id="stat-cats-empty-text">这个范围里还没有支出</div>
-      </div>
-    </div>
-
-    <div class="stat-section" id="stat-days-section">
-      <div class="stat-section-title">每天花了多少</div>
-      <div id="stat-days-picker" class="stat-days-picker" aria-live="polite"></div>
-      <div id="stat-days" class="stat-days"></div>
-      <div id="stat-days-footer" class="stat-days-footer"></div>
+    <div class="stats-carousel-viewport" id="stats-carousel-viewport">
+      <div class="stats-carousel-track" id="stats-carousel-track"></div>
     </div>
   </section>
 
@@ -660,7 +615,7 @@
   <!-- 逻辑分两层：core.js 是纯逻辑（可单测），app-v2.js 是界面与数据库。
        顺序不能换，app-v2.js 启动时会去读 window.MiaojiaCore。
        （原 js/app.js 保留未删，回滚只需把下面改回 ./js/app.js） -->
-  <script src="./js/core.js?v=126"></script>
-  <script src="./js/app-v2.js?v=126"></script>
+  <script src="./js/core.js?v=127"></script>
+  <script src="./js/app-v2.js?v=127"></script>
 </body>
 </html>

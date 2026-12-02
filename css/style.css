@@ -967,6 +967,7 @@ body.kb-open {
 
 /* ===== 列表排序切换 ===== */
 .sort-switch {
+  position: relative;
   display: flex;
   gap: 2px;
   padding: 4px;
@@ -1015,6 +1016,30 @@ body.kb-open {
   color: var(--brand);
   font-weight: 500;
   box-shadow: var(--shadow-seg);
+}
+
+.switch-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 0;
+  z-index: 0;
+  border-radius: var(--r-pill);
+  background: var(--card);
+  box-shadow: var(--shadow-seg);
+  pointer-events: none;
+  will-change: transform, width;
+}
+.sort-btn,
+.type-btn {
+  position: relative;
+  z-index: 1;
+}
+#type-switch .type-btn.active,
+.sort-switch[data-list="stats"] .sort-btn.active {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* ===== 按分类分组：每组一个标题 + 一个包框 ===== */
@@ -1154,27 +1179,27 @@ body.kb-open {
 }
 
 /* 具体分类用紧凑列表，搜索后能在一屏看到更多记录 */
-#detail-list.note-category-list {
+.detail-list.note-category-list {
   gap: 6px;
   padding-top: 1px;
 }
-#detail-list.note-category-list .list-item {
+.detail-list.note-category-list .list-item {
   min-height: 52px;
   padding: 9px 12px;
   gap: 8px;
   border-radius: var(--r-md);
 }
-#detail-list.note-category-list .item-icon {
+.detail-list.note-category-list .item-icon {
   width: 32px;
   height: 32px;
   border-radius: 10px;
   font-size: var(--fs-16);
 }
-#detail-list.note-category-list .item-title {
+.detail-list.note-category-list .item-title {
   font-size: var(--fs-14);
 }
-#detail-list.note-category-list .item-sub,
-#detail-list.note-category-list .password-value {
+.detail-list.note-category-list .item-sub,
+.detail-list.note-category-list .password-value {
   font-size: var(--fs-12);
 }
 .detail-search-empty {
@@ -1202,6 +1227,44 @@ body.kb-open {
   cursor: pointer;
 }
 
+.detail-carousel-viewport,
+.stats-carousel-viewport {
+  width: 100%;
+  overflow: hidden;
+  overflow-anchor: none;
+  contain: layout paint;
+}
+.detail-carousel-track {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: calc(300% + 24px);
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+}
+.detail-pane {
+  display: block;
+  flex: 0 0 calc((100% - 24px) / 3);
+  width: calc((100% - 24px) / 3);
+  min-width: 0;
+}
+.stats-carousel-track {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: calc(500% + 48px);
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+}
+.stats-pane {
+  display: block;
+  flex: 0 0 calc((100% - 48px) / 5);
+  width: calc((100% - 48px) / 5);
+  min-width: 0;
+}
+
 /* ===== 明细页的吸顶筛选栏 =====
    左边一排类型，右边一个时间按钮。吸顶高度写进 --sticky-filter-h，
    下面的分组标题才知道该让出多少，
@@ -1220,6 +1283,7 @@ body.kb-open {
   background: var(--bg);
 }
 .type-switch {
+  position: relative;
   display: flex;
   gap: 2px;
   padding: 4px;
@@ -1712,7 +1776,7 @@ body.kb-open {
 }
 
 /* 明细空状态：猫、说明和出口按钮是一张完整的空账本，不再让猫悬在页面中间 */
-#detail-empty {
+.detail-empty {
   position: relative;
   margin-top: 8px;
   padding: 30px 20px 34px;
@@ -1724,13 +1788,13 @@ body.kb-open {
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
-#detail-empty > * {
+.detail-empty > * {
   position: relative;
   z-index: 1;
 }
 
 /* 统计空状态也收进分类区块卡片，猫和图表成为同一个场景 */
-#stat-cats-empty {
+.stat-cats-empty {
   margin-top: 4px;
   padding: 22px 18px 28px;
   background:
@@ -3069,31 +3133,6 @@ body.kb-open {
   flex: 0 0 calc((100% - 24px) / 3);
   width: calc((100% - 24px) / 3);
   min-width: 0;
-}
-/* 明细 / 统计的子 tab 动效：内容立即切换，仅让新内容做合成层入场 */
-.subtab-enter-right {
-  animation: subtabEnter 0.22s cubic-bezier(0.2, 0.82, 0.2, 1) both;
-}
-.subtab-enter-left {
-  animation: subtabEnter 0.22s cubic-bezier(0.2, 0.82, 0.2, 1) both;
-}
-.page-swipe-ghost {
-  position: fixed;
-  inset: 0;
-  z-index: 8;
-  overflow: hidden;
-  pointer-events: none;
-  contain: strict;
-}
-@keyframes subtabEnter {
-  from {
-    opacity: 0.72;
-    transform: translate3d(var(--subtab-shift, 18px), 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
 }
 /* 子 tab 已经说明是哪一组了，原来那行分组标题（"支出"等）是重复信息，隐藏 */
 .record-box .tag-group-title { display: none; }
