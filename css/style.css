@@ -529,7 +529,7 @@ body.kb-open {
   /* **等宽网格**：每个分类胶囊一样大、左右对齐。
      用 flex 换行的话每行个数不一样、右边空一块，看着就不整齐（用户反馈） */
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   box-shadow: var(--shadow-card);
 }
@@ -541,19 +541,19 @@ body.kb-open {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  height: 64px;
-  padding: 7px 5px;
+  height: 62px;
+  padding: 6px 4px;
   gap: 4px;
   min-width: 0;
   border-radius: 15px;
-  font-size: var(--fs-13);
+  font-size: clamp(11px, 3.1vw, 13px);
 }
 .record-box .tag-chip > span:first-child {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--brand-tint);
