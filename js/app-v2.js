@@ -665,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v124';
+const BUILD_VERSION = 'v125';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1088,7 +1088,12 @@ function performPageSwipe(pageId, direction, swipeDistance = 0) {
     const idx = DETAIL_TYPE_ORDER.indexOf(state.detailType);
     const nextIdx = idx + direction;
     if (nextIdx >= 0 && nextIdx < DETAIL_TYPE_ORDER.length) {
-      changeDetailType(DETAIL_TYPE_ORDER[nextIdx], { animate: true, direction, swipeDistance });
+      changeDetailType(DETAIL_TYPE_ORDER[nextIdx], {
+        animate: true,
+        direction,
+        swipeDistance,
+        resetScroll: false,
+      });
     }
     return;
   }
@@ -3881,7 +3886,7 @@ function detailSwipeSurfaces() {
     .filter((el) => el && getComputedStyle(el).display !== 'none');
 }
 
-async function applyDetailType(nextType) {
+async function applyDetailType(nextType, { resetScroll = true } = {}) {
   state.detailSearch = '';
   state.detailType = nextType;
   state.detailTypeManual = true; // 手动选过就以他为准，别再被"最近一条记录"带跑
@@ -3894,21 +3899,26 @@ async function applyDetailType(nextType) {
   }
   syncTypeButtons();
   await renderDetail();
-  window.scrollTo({ top: 0 });
+  if (resetScroll) window.scrollTo({ top: 0 });
 }
 
-function changeDetailType(nextType, { animate = false, direction = 1, swipeDistance = 0 } = {}) {
+function changeDetailType(nextType, {
+  animate = false,
+  direction = 1,
+  swipeDistance = 0,
+  resetScroll = true,
+} = {}) {
   if (!DETAIL_TYPE_ORDER.includes(nextType) || nextType === state.detailType) return;
   if (detailTypeAnimating) return;
   const reduceMotion = typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!animate || reduceMotion) {
-    applyDetailType(nextType);
+    applyDetailType(nextType, { resetScroll });
     return;
   }
 
   detailTypeAnimating = true;
-  applyDetailType(nextType).then(() => {
+  applyDetailType(nextType, { resetScroll }).then(() => {
     const nextSurfaces = detailSwipeSurfaces();
     const enterOffset = swipeDistance
       ? Math.max(28, Math.min((window.innerWidth || 390) * 0.26, Math.abs(swipeDistance) * 0.48))
