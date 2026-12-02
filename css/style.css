@@ -538,18 +538,22 @@ body.kb-open {
   background: var(--sink-soft);
   border: 1px solid transparent;
   box-shadow: none;
-  padding: 8px 7px;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
-  gap: 6px;
+  height: 64px;
+  padding: 7px 5px;
+  gap: 4px;
   min-width: 0;
   border-radius: 15px;
+  font-size: var(--fs-13);
 }
 .record-box .tag-chip > span:first-child {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--brand-tint);
@@ -557,8 +561,13 @@ body.kb-open {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6);
 }
 .record-box .tag-chip > span:last-child {
+  width: 100%;
+  min-width: 0;
   overflow: hidden;
+  line-height: 1.2;
+  text-align: center;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .record-box .tag-chip.active {
   background: linear-gradient(145deg, var(--brand-tint), #F6D7DE);
