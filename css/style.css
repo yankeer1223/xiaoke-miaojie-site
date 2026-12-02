@@ -2406,10 +2406,10 @@ body.kb-open {
 
 .stat-days {
   display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 92px;
-  padding: 12px;
+  align-items: stretch;
+  gap: 3px;
+  height: 112px;
+  padding: 9px 10px 10px;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.55), transparent),
     var(--card);
@@ -2418,20 +2418,69 @@ body.kb-open {
   box-shadow: var(--shadow-card);
 }
 .stat-day-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
   flex: 1;
   min-width: 0;
   height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.stat-day-value {
+  height: 15px;
+  overflow: hidden;
+  color: var(--brand);
+  font-size: 9px;
+  line-height: 15px;
+  text-align: center;
+  opacity: 0;
+  white-space: nowrap;
+  transition: opacity 0.18s ease;
+}
+.stat-days.show-values .stat-day-value { opacity: 1; }
+.stat-days:not(.show-values) .stat-day-value { height: 0; }
+.stat-day-track {
   display: flex;
   align-items: flex-end;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
 }
 .stat-day-bar {
   width: 100%;
   min-height: 2px;
   border-radius: 3px 3px 0 0;
   background: linear-gradient(180deg, var(--brand-soft), #DA7895);
+  transition: filter 0.16s ease, transform 0.16s ease;
 }
 .stat-day-bar.zero {
   background: var(--line);
+}
+.stat-day-col.active .stat-day-bar {
+  filter: saturate(1.18) brightness(0.96);
+  transform: scaleX(1.18);
+}
+.stat-days-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
+  padding: 4px 2px 5px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+}
+.stat-days-picker b {
+  margin-left: auto;
+  color: var(--brand);
+  font-size: var(--fs-12);
+  white-space: nowrap;
 }
 .stat-days-footer {
   display: flex;
@@ -3012,6 +3061,8 @@ body.kb-open {
   gap: 12px;
   width: calc(300% + 24px);
   will-change: transform;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
 }
 .record-box .tag-group {
   display: block;
@@ -3021,16 +3072,20 @@ body.kb-open {
 }
 /* 明细 / 统计的子 tab 动效：内容立即切换，仅让新内容做合成层入场 */
 .subtab-enter-right {
-  animation: subtabEnterRight 0.14s ease-out both;
+  animation: subtabEnter 0.22s cubic-bezier(0.2, 0.82, 0.2, 1) both;
 }
 .subtab-enter-left {
-  animation: subtabEnterLeft 0.14s ease-out both;
+  animation: subtabEnter 0.22s cubic-bezier(0.2, 0.82, 0.2, 1) both;
 }
-@keyframes subtabEnterRight {
-  from { opacity: 0; transform: translateX(12px); }
-}
-@keyframes subtabEnterLeft {
-  from { opacity: 0; transform: translateX(-12px); }
+@keyframes subtabEnter {
+  from {
+    opacity: 0.72;
+    transform: translate3d(var(--subtab-shift, 18px), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
 /* 子 tab 已经说明是哪一组了，原来那行分组标题（"支出"等）是重复信息，隐藏 */
 .record-box .tag-group-title { display: none; }

@@ -665,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v122';
+const BUILD_VERSION = 'v123';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -949,7 +949,7 @@ function setRecordTabIndicator(indexFloat, animate) {
   const step = (buttons[buttons.length - 1].offsetLeft - first.offsetLeft) / (buttons.length - 1);
   const index = Math.max(0, Math.min(buttons.length - 1, indexFloat));
   indicator.style.transition = animate
-    ? 'transform 0.22s cubic-bezier(0.22, 0.72, 0.24, 1), width 0.16s ease'
+    ? 'transform 0.28s cubic-bezier(0.2, 0.82, 0.2, 1), width 0.18s ease'
     : 'none';
   indicator.style.width = `${first.offsetWidth}px`;
   indicator.style.transform = `translate3d(${first.offsetLeft + index * step}px, 0, 0)`;
@@ -959,7 +959,7 @@ function setRecordCarouselOffset(px, animate) {
   const carousel = recordCarouselElements();
   if (!carousel) return;
   carousel.track.style.transition = animate
-    ? 'transform 0.22s cubic-bezier(0.22, 0.72, 0.24, 1)'
+    ? 'transform 0.28s cubic-bezier(0.2, 0.82, 0.2, 1)'
     : 'none';
   carousel.track.style.transform = `translate3d(${px}px, 0, 0)`;
 }
@@ -979,29 +979,49 @@ function syncRecordCarouselLayout(animate = false) {
 
 function prepareRecordCarouselDrag(dx) {
   const carousel = recordCarouselElements();
-  if (!carousel) return;
+  if (!carousel) return null;
   const idx = Math.max(0, RECORD_GROUP_ORDER.indexOf(state.recordGroup));
   const neighborIdx = dx < 0 ? idx + 1 : idx - 1;
   const currentH = carousel.groups[idx].getBoundingClientRect().height;
   const neighborH = neighborIdx >= 0 && neighborIdx < carousel.groups.length
     ? carousel.groups[neighborIdx].getBoundingClientRect().height
     : 0;
+  const step = recordCarouselStep(carousel);
+  const indicator = $('.record-switch-indicator');
+  const buttons = [...document.querySelectorAll('#record-switch .type-btn')];
+  const first = buttons[0];
   carousel.track.style.transition = 'none';
   carousel.viewport.style.transition = 'height 0.1s ease';
   carousel.viewport.style.height = `${Math.max(currentH, neighborH)}px`;
+  if (indicator && first && buttons.length > 1) {
+    const last = buttons[buttons.length - 1];
+    indicator.style.transition = 'none';
+    indicator.style.width = `${first.offsetWidth}px`;
+    return {
+      ...carousel,
+      idx,
+      step,
+      indicator,
+      buttons,
+      firstLeft: first.offsetLeft,
+      buttonStep: (last.offsetLeft - first.offsetLeft) / (buttons.length - 1),
+    };
+  }
+  return { ...carousel, idx, step };
 }
 
-function moveRecordCarousel(dx) {
-  const carousel = recordCarouselElements();
-  if (!carousel) return;
-  const idx = Math.max(0, RECORD_GROUP_ORDER.indexOf(state.recordGroup));
+function moveRecordCarousel(dx, dragState) {
+  if (!dragState) return;
+  const { idx, step, track, indicator } = dragState;
   let move = dx;
-  if ((idx === 0 && dx > 0) || (idx === carousel.groups.length - 1 && dx < 0)) {
+  if ((idx === 0 && dx > 0) || (idx === RECORD_GROUP_ORDER.length - 1 && dx < 0)) {
     move = dx * 0.28;
   }
-  const step = recordCarouselStep(carousel);
-  setRecordCarouselOffset(-idx * step + move, false);
-  setRecordTabIndicator(idx - move / step, false);
+  track.style.transform = `translate3d(${-idx * step + move}px, 0, 0)`;
+  if (indicator) {
+    const index = Math.max(0, Math.min(2, idx - move / step));
+    indicator.style.transform = `translate3d(${dragState.firstLeft + index * dragState.buttonStep}px, 0, 0)`;
+  }
 }
 
 function settleRecordCarousel() {
@@ -1025,7 +1045,7 @@ function changeRecordGroup(nextGroup, { animate = false } = {}) {
   syncRecordCarouselLayout(true);
   setTimeout(() => {
     recordGroupAnimating = false;
-  }, 230);
+  }, 290);
 }
 
 function pageSwipeSurfaces(pageId) {
@@ -1051,7 +1071,7 @@ function activePageSwipeConfig() {
   return null;
 }
 
-function performPageSwipe(pageId, direction) {
+function performPageSwipe(pageId, direction, swipeDistance = 0) {
   if (pageId === 'page-record') {
     const idx = RECORD_GROUP_ORDER.indexOf(state.recordGroup);
     const nextIdx = idx + direction;
@@ -1064,7 +1084,7 @@ function performPageSwipe(pageId, direction) {
     const idx = DETAIL_TYPE_ORDER.indexOf(state.detailType);
     const nextIdx = idx + direction;
     if (nextIdx >= 0 && nextIdx < DETAIL_TYPE_ORDER.length) {
-      changeDetailType(DETAIL_TYPE_ORDER[nextIdx], { animate: true, direction });
+      changeDetailType(DETAIL_TYPE_ORDER[nextIdx], { animate: true, direction, swipeDistance });
     }
     return;
   }
@@ -1072,7 +1092,7 @@ function performPageSwipe(pageId, direction) {
     const idx = STATS_RANGE_ORDER.indexOf(state.statsRange);
     const nextIdx = idx + direction;
     if (nextIdx >= 0 && nextIdx < STATS_RANGE_ORDER.length) {
-      changeStatsRange(STATS_RANGE_ORDER[nextIdx], { animate: true, direction });
+      changeStatsRange(STATS_RANGE_ORDER[nextIdx], { animate: true, direction, swipeDistance });
     }
   }
 }
@@ -1085,9 +1105,10 @@ function setupSubtabSwipe() {
   const resetVisual = (g) => {
     if (!g) return;
     g.els.forEach((el) => {
-      el.style.transition = 'transform 120ms ease';
+      el.style.transition = 'transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease';
       el.style.transform = '';
-      setTimeout(() => { el.style.transition = ''; }, 140);
+      el.style.opacity = '';
+      setTimeout(() => { el.style.transition = ''; }, 200);
     });
   };
 
@@ -1105,6 +1126,9 @@ function setupSubtabSwipe() {
       dx: 0,
       axis: '',
       carouselStarted: false,
+      carouselState: null,
+      pendingDx: 0,
+      moveRaf: 0,
       els: config.carousel ? [] : pageSwipeSurfaces(config.pageId),
     };
   }, { passive: true, capture: true });
@@ -1127,11 +1151,18 @@ function setupSubtabSwipe() {
     if (gesture.carousel) {
       if (!gesture.carouselStarted) {
         gesture.carouselStarted = true;
-        prepareRecordCarouselDrag(dx);
+        gesture.carouselState = prepareRecordCarouselDrag(dx);
       }
-      moveRecordCarousel(dx);
+      gesture.pendingDx = dx;
+      if (!gesture.moveRaf) {
+        gesture.moveRaf = requestAnimationFrame(() => {
+          if (!gesture) return;
+          gesture.moveRaf = 0;
+          moveRecordCarousel(gesture.pendingDx, gesture.carouselState);
+        });
+      }
     } else {
-      const feedback = Math.max(-28, Math.min(28, dx * 0.2));
+      const feedback = Math.max(-36, Math.min(36, dx * 0.24));
       gesture.els.forEach((el) => {
         el.style.transition = 'none';
         el.style.transform = `translateX(${feedback}px)`;
@@ -1143,7 +1174,7 @@ function setupSubtabSwipe() {
     if (!gesture) return;
     const current = gesture;
     gesture = null;
-    resetVisual(current);
+    if (current.moveRaf) cancelAnimationFrame(current.moveRaf);
     if (current.axis !== 'x') return;
     const duration = Math.max(1, performance.now() - current.startedAt);
     const speed = Math.abs(current.dx) / duration;
@@ -1160,16 +1191,20 @@ function setupSubtabSwipe() {
         setTimeout(() => { subtabSwipeSuppress = false; }, 80);
       }
       if (shouldMove && nextIdx >= 0 && nextIdx < RECORD_GROUP_ORDER.length) {
+        moveRecordCarousel(current.dx, current.carouselState);
         changeRecordGroup(RECORD_GROUP_ORDER[nextIdx], { animate: true });
       } else {
         settleRecordCarousel();
       }
       return;
     }
-    if (Math.abs(current.dx) < 56) return;
+    if (Math.abs(current.dx) < 56) {
+      resetVisual(current);
+      return;
+    }
     subtabSwipeSuppress = true;
     setTimeout(() => { subtabSwipeSuppress = false; }, 80);
-    performPageSwipe(current.pageId, current.dx < 0 ? 1 : -1);
+    performPageSwipe(current.pageId, current.dx < 0 ? 1 : -1, current.dx);
   };
 
   document.addEventListener('touchend', finish, { capture: true });
@@ -3722,7 +3757,7 @@ async function applyStatsRange(nextRange) {
   syncSortButtons();
 }
 
-function changeStatsRange(nextRange, { animate = false, direction = 1 } = {}) {
+function changeStatsRange(nextRange, { animate = false, direction = 1, swipeDistance = 0 } = {}) {
   if (!STATS_RANGE_ORDER.includes(nextRange) || nextRange === state.statsRange) return;
   if (statsRangeAnimating) return;
   const reduceMotion = typeof window.matchMedia === 'function'
@@ -3735,11 +3770,16 @@ function changeStatsRange(nextRange, { animate = false, direction = 1 } = {}) {
   statsRangeAnimating = true;
   applyStatsRange(nextRange).then(() => {
     const nextSurfaces = statsSwipeSurfaces();
+    const enterOffset = Math.max(18, Math.min(34, Math.abs(swipeDistance) * 0.32));
     nextSurfaces.forEach((el) => {
+      el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
       el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
     });
     setTimeout(() => {
-      nextSurfaces.forEach((el) => el.classList.remove('subtab-enter-right', 'subtab-enter-left'));
+      nextSurfaces.forEach((el) => {
+        el.classList.remove('subtab-enter-right', 'subtab-enter-left');
+        el.style.removeProperty('--subtab-shift');
+      });
       statsRangeAnimating = false;
     }, 140);
   }).catch(() => {
@@ -3793,7 +3833,7 @@ async function applyDetailType(nextType) {
   window.scrollTo({ top: 0 });
 }
 
-function changeDetailType(nextType, { animate = false, direction = 1 } = {}) {
+function changeDetailType(nextType, { animate = false, direction = 1, swipeDistance = 0 } = {}) {
   if (!DETAIL_TYPE_ORDER.includes(nextType) || nextType === state.detailType) return;
   if (detailTypeAnimating) return;
   const reduceMotion = typeof window.matchMedia === 'function'
@@ -3806,11 +3846,16 @@ function changeDetailType(nextType, { animate = false, direction = 1 } = {}) {
   detailTypeAnimating = true;
   applyDetailType(nextType).then(() => {
     const nextSurfaces = detailSwipeSurfaces();
+    const enterOffset = Math.max(18, Math.min(34, Math.abs(swipeDistance) * 0.32));
     nextSurfaces.forEach((el) => {
+      el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
       el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
     });
     setTimeout(() => {
-      nextSurfaces.forEach((el) => el.classList.remove('subtab-enter-right', 'subtab-enter-left'));
+      nextSurfaces.forEach((el) => {
+        el.classList.remove('subtab-enter-right', 'subtab-enter-left');
+        el.style.removeProperty('--subtab-shift');
+      });
       detailTypeAnimating = false;
     }, 140);
   }).catch(() => {
@@ -4572,22 +4617,42 @@ function renderStatCats(list, type) {
 function renderStatDays(days) {
   const box = $('#stat-days');
   const footer = $('#stat-days-footer');
+  const picker = $('#stat-days-picker');
   box.innerHTML = '';
   footer.innerHTML = '';
+  picker.innerHTML = '';
   if (!days.length) return;
 
   const max = days.reduce((m, d) => Math.max(m, d.expense || 0), 0);
-  days.forEach((d) => {
-    const col = document.createElement('div');
+  const showValues = days.length <= 7;
+  box.classList.toggle('show-values', showValues);
+  box.setAttribute('aria-label', '每日支出柱状图，点按查看每天总额');
+  const maxIndex = Math.max(0, days.findIndex((d) => d.expense === max));
+  const cols = [];
+
+  const selectDay = (index) => {
+    cols.forEach((col, i) => col.classList.toggle('active', i === index));
+    const day = days[index];
+    picker.innerHTML = `<span>点按日柱查看每天支出</span><b>${fmtDayShort(day.day)} · ¥${fmtAmount(day.expense)}</b>`;
+  };
+
+  days.forEach((d, index) => {
+    const col = document.createElement('button');
+    col.type = 'button';
     col.className = 'stat-day-col';
     col.title = `${fmtDayLabel(d.day)}：¥${fmtAmount(d.expense)}`;
-    const bar = document.createElement('div');
-    bar.className = 'stat-day-bar' + (d.expense > 0 ? '' : ' zero');
+    col.setAttribute('aria-label', `${fmtDayShort(d.day)}支出${fmtAmount(d.expense)}元`);
+    col.innerHTML = `
+      <span class="stat-day-value">${d.expense > 0 ? `¥${fmtAmount(d.expense)}` : ''}</span>
+      <span class="stat-day-track"><span class="stat-day-bar${d.expense > 0 ? '' : ' zero'}"></span></span>`;
+    const bar = col.querySelector('.stat-day-bar');
     // 有花的按比例给高度，没花的留 2% 当刻度，免得整行看着是空的
     bar.style.height = `${max > 0 && d.expense > 0 ? Math.max(6, Math.round((d.expense / max) * 100)) : 2}%`;
-    col.appendChild(bar);
+    col.addEventListener('click', () => selectDay(index));
+    cols.push(col);
     box.appendChild(col);
   });
+  selectDay(maxIndex);
 
   const first = new Date(days[0].day);
   const last = new Date(days[days.length - 1].day);
