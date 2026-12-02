@@ -1234,6 +1234,13 @@ body.kb-open {
   overflow-anchor: none;
   contain: layout paint;
 }
+.detail-carousel-viewport {
+  /* 明细里有吸顶日期标题。overflow:hidden 会把它们变成新的滚动容器，
+     导致标题浮到卡片上方；clip 只裁剪横向，不破坏页面纵向 sticky。 */
+  overflow-x: clip;
+  overflow-y: visible;
+  contain: none;
+}
 .detail-carousel-track {
   display: flex;
   align-items: flex-start;
