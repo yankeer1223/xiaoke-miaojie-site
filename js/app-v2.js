@@ -247,45 +247,6 @@ function passwordCategory() {
     || null;
 }
 
-/* 用户选择「仅保存」后，记住这一组父分类 + 备注，不再反复打扰。
- * 只是界面偏好，不进入 IndexedDB。 */
-const AUTO_SUBCAT_DISMISSED_KEY = 'miaojia-auto-subcat-dismissed-v1';
-
-function autoSubcatToken(cat, name) {
-  return JSON.stringify([
-    cat.type || 'expense',
-    cat.kind || 'expense',
-    cat.name,
-    name,
-  ]);
-}
-
-function readAutoSubcatDismissed() {
-  const storage = safeStorage();
-  if (!storage) return [];
-  try {
-    const parsed = JSON.parse(storage.getItem(AUTO_SUBCAT_DISMISSED_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
-  } catch (e) {
-    return [];
-  }
-}
-
-function isAutoSubcatDismissed(cat, name) {
-  return readAutoSubcatDismissed().includes(autoSubcatToken(cat, name));
-}
-
-function rememberAutoSubcatDismissed(cat, name) {
-  const storage = safeStorage();
-  if (!storage) return;
-  const token = autoSubcatToken(cat, name);
-  const next = readAutoSubcatDismissed().filter((v) => v !== token);
-  next.push(token);
-  try {
-    storage.setItem(AUTO_SUBCAT_DISMISSED_KEY, JSON.stringify(next.slice(-200)));
-  } catch (e) { /* 隐私模式存不了就算了 */ }
-}
-
 // 从数据库加载分类；首次使用、或老数据缺 type 字段时自动补齐
 async function loadCategories() {
   try {
@@ -645,6 +606,8 @@ const state = {
   cardShape: null,
   recordGroup: 'expense', // 记录页子 tab：'expense' | 'income' | 'notes'
   amountExpr: '',       // 自绘键盘正在输入的金额表达式（如 32+18）
+  newSubcatCandidate: '', // 备注可新建的子分类名称；空 = 当前没有候选
+  useNewSubcategory: false, // 用户是否主动点了「设为子分类」
   noteChecklist: false, // 顺手记卡是不是在【清单模式】
   ckDraft: null,        // 清单模式里正在编辑的项目列表（保存时才写库）             // 当前卡片长什么样：'expense' | 'income' | 'note' | 'remind'
   recordDate: 0,         // 新记录归属的自然日（0 = 尚未打开卡片）
@@ -661,7 +624,7 @@ const state = {
   detailEndDay: Number(prefs.getValue('detail-end-day', '')) || 0,
   detailCategory: prefs.getValue('detail-category', ''), // 空 = 全部分类
   detailSearch: '', // 当前明细类型 / 分类内的本地搜索
-  // 统计页范围：每次进入统计页都重置为「今日」（用户明确要求）
+  // 统计页范围：本次会话第一次进入默认「今日」，之后离开再回来沿用上次范围
   statsRange: 'today',
   statsDay: 0, // statsRange='day' 时选中的本地当天 0 点
   statsEndDay: 0,
@@ -702,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v121';
+const BUILD_VERSION = 'v122';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -714,35 +677,6 @@ cardBox.addEventListener('click', (e) => {
   }
   if (e.target === cardBox) closeCard();
 });
-const autoSubcatSheet = $('#auto-subcat-sheet');
-let autoSubcatPending = null;
-
-function settleAutoSubcategory(action) {
-  if (!autoSubcatPending) return;
-  const pending = autoSubcatPending;
-  autoSubcatPending = null;
-  autoSubcatSheet.classList.add('hidden');
-  if (action === 'skip') rememberAutoSubcatDismissed(pending.cat, pending.name);
-  pending.resolve(action);
-}
-
-function askAutoSubcategory(cat, name) {
-  dismissKeyboard();
-  if (autoSubcatPending) settleAutoSubcategory('cancel');
-  return new Promise((resolve) => {
-    autoSubcatPending = { cat, name, resolve };
-    $('#auto-subcat-parent').textContent = `${cat.icon || ''} ${cat.name}`.trim();
-    $('#auto-subcat-name').textContent = name;
-    autoSubcatSheet.classList.remove('hidden');
-  });
-}
-
-autoSubcatSheet.addEventListener('click', (e) => {
-  if (e.target === autoSubcatSheet) settleAutoSubcategory('cancel');
-});
-$('#auto-subcat-skip').addEventListener('click', () => settleAutoSubcategory('skip'));
-$('#auto-subcat-create').addEventListener('click', () => settleAutoSubcategory('create'));
-
 const RECORD_GROUP_KINDS = ['expense', 'income', 'note'];
 const RECORD_GROUP_ORDER = ['expense', 'income', 'notes'];
 const RECORD_CAROUSEL_GAP = 12;
@@ -767,7 +701,6 @@ function placeCardAfter(kind) {
 
 // 关卡片，回到"只有标签"的状态
 function closeCard() {
-  if (autoSubcatPending) settleAutoSubcategory('cancel');
   dismissKeyboard(); // 存完 / 取消后把键盘收掉，别让它继续占着半屏
   document.body.classList.remove('card-sheet-open');
   cardBox.innerHTML = '';
@@ -775,6 +708,8 @@ function closeCard() {
   state.cardKind = null;
   state.cardShape = null;
   state.selectedCat = null;
+  state.newSubcatCandidate = '';
+  state.useNewSubcategory = false;
   syncTagChips();
   // 还原页面滚动位置（弹层开着时 iOS 可能因为聚焦输入框滚动下面的页面）
   try {
@@ -813,6 +748,9 @@ function clearCardFields(shape) {
   const r = $('#exp-remark');
   if (a) a.value = '';
   if (r) r.value = '';
+  state.newSubcatCandidate = '';
+  state.useNewSubcategory = false;
+  syncNewSubcatAction();
   syncAmountWidth(a);
 }
 
@@ -1296,6 +1234,7 @@ function openCard(kind, catName) {
     else renderExpenseCard(cat, kind);
   }
   renderCardSubcats(cat);
+  syncNewSubcatAction(cat);
   syncRecordDateRow();
   state.cardShape = shape;
   syncTagChips();
@@ -1460,6 +1399,7 @@ function renderExpenseCard(cat, kind) {
       </div>
       <div class="field-label">备注</div>
       <input id="exp-remark" class="text-input" placeholder="点击记录" enterkeyhint="done">
+      <button type="button" id="exp-subcat-intent" class="subcat-intent hidden" aria-pressed="false"></button>
       <button type="button" id="exp-remark-save" class="btn-primary remark-save">完成</button>
     </div>`;
   // 自绘键盘：把按键拼成一个表达式，按「完成」才算值（支持 32+18 合并两笔）
@@ -1487,6 +1427,7 @@ function renderExpenseCard(cat, kind) {
   const remarkEl = $('#exp-remark');
   if (remarkEl) {
     const card = remarkEl.closest('.card');
+    remarkEl.addEventListener('input', () => syncNewSubcatAction(cat));
     remarkEl.addEventListener('focus', () => {
       const kp = $('#keypad');
       if (kp) kp.classList.add('hidden');
@@ -1506,6 +1447,15 @@ function renderExpenseCard(cat, kind) {
       });
       remarkSave.addEventListener('click', () => commitAmountExpr());
     }
+  }
+  const subcatIntent = $('#exp-subcat-intent');
+  if (subcatIntent) {
+    subcatIntent.addEventListener('pointerdown', (e) => e.preventDefault());
+    subcatIntent.addEventListener('click', () => {
+      if (!state.newSubcatCandidate) return;
+      state.useNewSubcategory = !state.useNewSubcategory;
+      syncNewSubcatAction(cat);
+    });
   }
 
   // 只做准备；聚焦由 openCard 统一做（见 focusCardField）
@@ -1697,23 +1647,6 @@ async function waitDoneFeedback() {
   doneFeedbackPromise = null;
 }
 
-/* 备注符合短名称条件时，在真正保存前询问是否新建二级分类。
- * 返回 null = 用户关掉确认卡，不保存、留在原输入卡；
- * 返回 '' = 不新建，正常保存；
- * 返回名称 = 新建并归入。 */
-async function maybeOfferAutoSubcategory(cat, remark) {
-  if (!cat || state.selectedSubcat || !remark) return '';
-  const name = Core.subcategoryCandidate(remark, cat.name);
-  if (!name) return '';
-  if (subcatsOf(cat.name, cat.type || 'expense').some((child) => child.name === name)) return '';
-  if (isAutoSubcatDismissed(cat, name)) return '';
-
-  const action = await askAutoSubcategory(cat, name);
-  if (action === 'cancel') return null;
-  if (action === 'create') return name;
-  return '';
-}
-
 async function submitExpenseCard() {
   if (cardSaving) return;
   const amount = parseFloat($('#exp-amount').value);
@@ -1723,10 +1656,11 @@ async function submitExpenseCard() {
   const kind = cat && cat.kind === 'income' ? 'income' : 'expense';
   cardSaving = true;
   try {
-    const autoSubcategory = await maybeOfferAutoSubcategory(cat, remark);
-    if (autoSubcategory === null) return;
+    const newSubcategory = !state.selectedSubcat && state.useNewSubcategory
+      ? state.newSubcatCandidate
+      : '';
     playDoneFeedback($('#exp-done'));
-    await saveExpenseEntry(amount, remark, state.selectedCat, kind, state.selectedSubcat, autoSubcategory);
+    await saveExpenseEntry(amount, remark, state.selectedCat, kind, state.selectedSubcat, newSubcategory);
   } finally {
     cardSaving = false;
   }
@@ -1792,7 +1726,7 @@ $('#decision-card').addEventListener('keydown', (e) => {
   else submitNoteCard();
 });
 
-async function saveExpenseEntry(amount, remark, category, kind, subcategory, autoSubcategory) {
+async function saveExpenseEntry(amount, remark, category, kind, subcategory, newSubcategory) {
   const k = kind === 'income' ? 'income' : 'expense';
   const record = { amount, remark, category, kind: k, date: recordDateForSave() };
   if (subcategory) record.subcategory = subcategory;
@@ -1802,14 +1736,14 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, aut
   let createdSubcategory = null;
   let appliedAutoSubcategory = '';
 
-  if (autoSubcategory && !subcategory) {
+  if (newSubcategory && !subcategory) {
     try {
-      let child = subcatsOf(category, 'expense').find((c) => c.name === autoSubcategory);
+      let child = subcatsOf(category, 'expense').find((c) => c.name === newSubcategory);
       if (!child) {
         const parent = topCatsOfType('expense').find((c) => c.name === category);
         const siblings = subcatsOf(category, 'expense');
         const newCat = {
-          name: autoSubcategory,
+          name: newSubcategory,
           icon: parent ? parent.icon : '',
           keywords: [],
           order: siblings.reduce((max, c) => Math.max(max, c.order || 0), 0) + 1,
@@ -1821,8 +1755,8 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, aut
         child = { ...newCat, id: nextId };
         createdSubcategory = child;
       }
-      await dbPut('records', { ...record, id, subcategory: autoSubcategory });
-      appliedAutoSubcategory = autoSubcategory;
+      await dbPut('records', { ...record, id, subcategory: newSubcategory });
+      appliedAutoSubcategory = newSubcategory;
     } catch (e) {
       console.error('自动子分类保存失败', e);
       if (createdSubcategory) {
@@ -1980,6 +1914,7 @@ function renderCardSubcats(cat) {
     b.addEventListener('click', () => {
       state.selectedSubcat = name;
       syncCardSubcats();
+      syncNewSubcatAction(cat);
     });
     box.appendChild(b);
   };
@@ -1992,6 +1927,30 @@ function syncCardSubcats() {
   document.querySelectorAll('#card-subcat-chips .subcat-chip').forEach((b) => {
     b.classList.toggle('active', (b.dataset.sub || '') === state.selectedSubcat);
   });
+}
+
+function syncNewSubcatAction(cat) {
+  const btn = $('#exp-subcat-intent');
+  if (!btn || !cat) return;
+  const input = $('#exp-remark');
+  const remark = input ? input.value.trim() : '';
+  let next = '';
+  if (!state.selectedSubcat && remark) {
+    next = Core.subcategoryCandidate(remark, cat.name);
+    if (next && subcatsOf(cat.name, cat.type || 'expense').some((child) => child.name === next)) {
+      next = '';
+    }
+  }
+  if (next !== state.newSubcatCandidate) state.useNewSubcategory = false;
+  state.newSubcatCandidate = next || '';
+  btn.classList.toggle('hidden', !next);
+  btn.classList.toggle('active', !!next && state.useNewSubcategory);
+  btn.setAttribute('aria-pressed', state.useNewSubcategory ? 'true' : 'false');
+  btn.textContent = !next
+    ? ''
+    : (state.useNewSubcategory
+      ? `✓ 将归入「${cat.name} · ${next}」`
+      : `+ 设为子分类「${next}」`);
 }
 
 document.querySelectorAll('.tag-row-box').forEach((box) => {
@@ -4416,13 +4375,6 @@ const PAGE_RENDERERS = {
 };
 
 function switchTab(pageId) {
-  // 统计页每次进入都默认看「今日」，不沿用上一次选择
-  if (pageId === 'page-stats') {
-    state.statsRange = 'today';
-    state.statsDay = 0;
-    state.statsEndDay = 0;
-    syncSortButtons();
-  }
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.page === pageId));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === pageId));
   if (pageId === 'page-record') {

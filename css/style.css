@@ -1316,50 +1316,6 @@ body.kb-open {
   animation: sheetUp 0.18s ease-out;
 }
 
-/* 备注自动子分类确认卡：压在记录输入弹层上方，取消后原输入仍然保留 */
-#auto-subcat-sheet {
-  z-index: 95;
-  padding: 0 8px calc(var(--kb-h, 0px) + 8px);
-}
-.auto-subcat-box {
-  max-width: 560px;
-  margin: 0 auto;
-  padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
-  border: 1px solid rgba(226, 202, 194, 0.82);
-  box-shadow: 0 -12px 34px rgba(73, 48, 44, 0.16);
-}
-.auto-subcat-preview {
-  padding: 8px 12px 14px;
-}
-.auto-subcat-path {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 13px 14px;
-  border: 1px solid rgba(226, 202, 194, 0.72);
-  border-radius: var(--r-md);
-  background: linear-gradient(135deg, var(--sink-soft), #FFF8F4);
-  font-size: var(--fs-16);
-}
-.auto-subcat-path span {
-  color: var(--text-2);
-}
-.auto-subcat-path i {
-  color: var(--brand-soft);
-  font-style: normal;
-  font-size: var(--fs-20);
-  line-height: 1;
-}
-.auto-subcat-path b {
-  color: var(--brand);
-  font-weight: 600;
-}
-.auto-subcat-preview p {
-  margin-top: 8px;
-  font-size: var(--fs-12);
-  line-height: 1.6;
-  color: var(--text-2);
-}
 @keyframes sheetUp {
   from { transform: translateY(16px); opacity: 0.6; }
   to   { transform: translateY(0); opacity: 1; }
@@ -2858,6 +2814,26 @@ body.kb-open {
   color: var(--brand);
   font-weight: 500;
 }
+.subcat-intent {
+  display: block;
+  width: 100%;
+  min-height: 38px;
+  margin-top: 7px;
+  padding: 7px 12px;
+  border: 1px dashed rgba(166, 61, 94, 0.34);
+  border-radius: var(--r-md);
+  background: rgba(249, 227, 229, 0.42);
+  color: var(--brand);
+  font: inherit;
+  font-size: var(--fs-13);
+  text-align: left;
+}
+.subcat-intent.active {
+  border-style: solid;
+  background: var(--brand-tint);
+  font-weight: 600;
+}
+.subcat-intent.hidden { display: none; }
 
 .amount-view {
   flex: 1;
