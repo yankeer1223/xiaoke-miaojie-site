@@ -665,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v123';
+const BUILD_VERSION = 'v124';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1066,8 +1066,12 @@ function activePageSwipeConfig() {
     if (state.cardKind || recordGroupAnimating) return null;
     return { pageId: page.id, tagAware: true, carousel: true };
   }
-  if (page.id === 'page-detail') return { pageId: page.id, tagAware: false };
-  if (page.id === 'page-stats') return { pageId: page.id, tagAware: false };
+  if (page.id === 'page-detail') {
+    return detailTypeAnimating ? null : { pageId: page.id, tagAware: false };
+  }
+  if (page.id === 'page-stats') {
+    return statsRangeAnimating ? null : { pageId: page.id, tagAware: false };
+  }
   return null;
 }
 
@@ -1095,6 +1099,66 @@ function performPageSwipe(pageId, direction, swipeDistance = 0) {
       changeStatsRange(STATS_RANGE_ORDER[nextIdx], { animate: true, direction, swipeDistance });
     }
   }
+}
+
+function movePageSwipeFeedback(gesture) {
+  if (!gesture || !gesture.els.length) return;
+  const width = window.innerWidth || 390;
+  const feedback = Math.max(-width * 0.26, Math.min(width * 0.26, gesture.pendingDx * 0.48));
+  gesture.els.forEach((el) => {
+    el.style.transition = 'none';
+    el.style.transform = `translate3d(${feedback}px, 0, 0)`;
+  });
+}
+
+function createPageSwipeGhost(els) {
+  if (!els.length || !document.body) return null;
+  const old = document.querySelector('.page-swipe-ghost');
+  if (old) old.remove();
+  const layer = document.createElement('div');
+  layer.className = 'page-swipe-ghost';
+  layer.setAttribute('aria-hidden', 'true');
+  els.forEach((el) => {
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const clone = el.cloneNode(true);
+    clone.style.position = 'fixed';
+    clone.style.left = `${rect.left}px`;
+    clone.style.top = `${rect.top}px`;
+    clone.style.width = `${rect.width}px`;
+    clone.style.height = `${rect.height}px`;
+    clone.style.margin = '0';
+    clone.style.transform = 'none';
+    clone.style.pointerEvents = 'none';
+    layer.appendChild(clone);
+  });
+  if (!layer.childElementCount) return null;
+  document.body.appendChild(layer);
+  return layer;
+}
+
+function animatePageSwipeGhost(layer, direction) {
+  if (!layer) return;
+  const width = window.innerWidth || 390;
+  const distance = direction > 0 ? -Math.max(72, width * 0.24) : Math.max(72, width * 0.24);
+  let animated = false;
+  [...layer.children].forEach((el) => {
+    if (typeof el.animate !== 'function') return;
+    animated = true;
+    el.animate([
+      { transform: 'translate3d(0, 0, 0)', opacity: 1 },
+      { transform: `translate3d(${distance}px, 0, 0)`, opacity: 0 },
+    ], {
+      duration: 240,
+      easing: 'cubic-bezier(0.2, 0.82, 0.2, 1)',
+      fill: 'forwards',
+    });
+  });
+  if (!animated) {
+    layer.remove();
+    return;
+  }
+  setTimeout(() => layer.remove(), 260);
 }
 
 // 横向滑动切换子 tab。手机以 Touch Events 为主，避免 Pointer Events 被系统滚动吞掉。
@@ -1153,19 +1217,14 @@ function setupSubtabSwipe() {
         gesture.carouselStarted = true;
         gesture.carouselState = prepareRecordCarouselDrag(dx);
       }
-      gesture.pendingDx = dx;
-      if (!gesture.moveRaf) {
-        gesture.moveRaf = requestAnimationFrame(() => {
-          if (!gesture) return;
-          gesture.moveRaf = 0;
-          moveRecordCarousel(gesture.pendingDx, gesture.carouselState);
-        });
-      }
-    } else {
-      const feedback = Math.max(-36, Math.min(36, dx * 0.24));
-      gesture.els.forEach((el) => {
-        el.style.transition = 'none';
-        el.style.transform = `translateX(${feedback}px)`;
+    }
+    gesture.pendingDx = dx;
+    if (!gesture.moveRaf) {
+      const active = gesture;
+      active.moveRaf = requestAnimationFrame(() => {
+        active.moveRaf = 0;
+        if (active.carousel) moveRecordCarousel(active.pendingDx, active.carouselState);
+        else movePageSwipeFeedback(active);
       });
     }
   }, { passive: false, capture: true });
@@ -1179,6 +1238,7 @@ function setupSubtabSwipe() {
     const duration = Math.max(1, performance.now() - current.startedAt);
     const speed = Math.abs(current.dx) / duration;
     if (current.carousel) {
+      moveRecordCarousel(current.dx, current.carouselState);
       const viewport = $('.record-groups-viewport');
       const width = viewport ? viewport.clientWidth : 390;
       const threshold = Math.max(42, Math.min(72, width * 0.18));
@@ -1191,20 +1251,22 @@ function setupSubtabSwipe() {
         setTimeout(() => { subtabSwipeSuppress = false; }, 80);
       }
       if (shouldMove && nextIdx >= 0 && nextIdx < RECORD_GROUP_ORDER.length) {
-        moveRecordCarousel(current.dx, current.carouselState);
         changeRecordGroup(RECORD_GROUP_ORDER[nextIdx], { animate: true });
       } else {
         settleRecordCarousel();
       }
       return;
     }
+    movePageSwipeFeedback(current);
     if (Math.abs(current.dx) < 56) {
       resetVisual(current);
       return;
     }
     subtabSwipeSuppress = true;
     setTimeout(() => { subtabSwipeSuppress = false; }, 80);
+    const ghost = createPageSwipeGhost(current.els);
     performPageSwipe(current.pageId, current.dx < 0 ? 1 : -1, current.dx);
+    animatePageSwipeGhost(ghost, current.dx < 0 ? 1 : -1);
   };
 
   document.addEventListener('touchend', finish, { capture: true });
@@ -3770,7 +3832,9 @@ function changeStatsRange(nextRange, { animate = false, direction = 1, swipeDist
   statsRangeAnimating = true;
   applyStatsRange(nextRange).then(() => {
     const nextSurfaces = statsSwipeSurfaces();
-    const enterOffset = Math.max(18, Math.min(34, Math.abs(swipeDistance) * 0.32));
+    const enterOffset = swipeDistance
+      ? Math.max(28, Math.min((window.innerWidth || 390) * 0.26, Math.abs(swipeDistance) * 0.48))
+      : 18;
     nextSurfaces.forEach((el) => {
       el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
       el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');
@@ -3846,7 +3910,9 @@ function changeDetailType(nextType, { animate = false, direction = 1, swipeDista
   detailTypeAnimating = true;
   applyDetailType(nextType).then(() => {
     const nextSurfaces = detailSwipeSurfaces();
-    const enterOffset = Math.max(18, Math.min(34, Math.abs(swipeDistance) * 0.32));
+    const enterOffset = swipeDistance
+      ? Math.max(28, Math.min((window.innerWidth || 390) * 0.26, Math.abs(swipeDistance) * 0.48))
+      : 18;
     nextSurfaces.forEach((el) => {
       el.style.setProperty('--subtab-shift', `${direction > 0 ? enterOffset : -enterOffset}px`);
       el.classList.add(direction > 0 ? 'subtab-enter-right' : 'subtab-enter-left');

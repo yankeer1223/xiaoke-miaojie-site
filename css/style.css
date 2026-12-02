@@ -3077,6 +3077,14 @@ body.kb-open {
 .subtab-enter-left {
   animation: subtabEnter 0.22s cubic-bezier(0.2, 0.82, 0.2, 1) both;
 }
+.page-swipe-ghost {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
 @keyframes subtabEnter {
   from {
     opacity: 0.72;
