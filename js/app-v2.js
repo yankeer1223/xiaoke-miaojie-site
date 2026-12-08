@@ -612,6 +612,7 @@ const state = {
   ckDraft: null,        // 清单模式里正在编辑的项目列表（保存时才写库）             // 当前卡片长什么样：'expense' | 'income' | 'note' | 'remind'
   recordDate: 0,         // 新记录归属的自然日（0 = 尚未打开卡片）
   editingNoteId: null,         // 当前编辑的顺手记ID
+  editingNoteData: null,       // 当前编辑的顺手记快照，供详情内“复制内容”使用
   editingNoteCategory: null,   // 顺手记编辑弹窗里选中的分类
   editingNoteSubcat: '',       // 顺手记编辑弹窗里选中的二级分类
   editingPasswordId: null,     // 密码编辑弹窗里的记录 ID
@@ -665,7 +666,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v137';
+const BUILD_VERSION = 'v138';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -2877,10 +2878,10 @@ function noteRow(n, hideCatName, hideTime = false) {
   const isChecklist = Array.isArray(n.items) && n.items.length > 0;
   const doneCount = isChecklist ? n.items.filter((it) => it.done).length : 0;
   const checklistMeta = isChecklist ? `完成 ${doneCount}/${n.items.length}` : '';
-  const sub = [hideCatName ? '' : catLabel, noteBody, checklistMeta, noteRemarkText(n),
+  const sub = [hideCatName ? '' : catLabel, checklistMeta, noteRemarkText(n),
     hideTime ? '' : (hideCatName ? fmtTime(n.date) : hhmm(n.date))].filter(Boolean).join(' · ');
   const item = document.createElement('div');
-  item.className = 'list-item note-entry';
+  item.className = 'list-item note-entry' + (noteBody ? ' has-note-body' : '');
   item.dataset.id = n.id;
   item.dataset.kind = 'notes';
   item.innerHTML = `
@@ -2889,8 +2890,9 @@ function noteRow(n, hideCatName, hideTime = false) {
       <div class="note-row-head">
         <div class="item-title note-entry-title">${escapeHtml(title)}</div>
       </div>
+      ${noteBody ? `<div class="note-entry-body">${escapeHtml(noteBody)}</div>` : ''}
       <div class="note-meta-line">
-        <div class="item-sub note-entry-sub${noteBody ? ' note-body-line' : ''}">${remindHtml}${escapeHtml(sub)}</div>
+        <div class="item-sub note-entry-sub">${remindHtml}${escapeHtml(sub)}</div>
         <div class="note-actions">
           ${iconBtn('danger del-note', '删除', SVG_TRASH, n.id)}
         </div>
@@ -2925,7 +2927,7 @@ function passwordRow(n) {
   return item;
 }
 
-async function copyPasswordValue(value) {
+async function copyTextValue(value, successMessage = '已复制') {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(value);
@@ -2939,12 +2941,30 @@ async function copyPasswordValue(value) {
       document.execCommand('copy');
       input.remove();
     }
-    showUndo('密码已复制', null, { noUndo: true });
+    showUndo(successMessage, null, { noUndo: true });
     return true;
   } catch (e) {
-    alert('复制失败，请长按密码手动复制');
+    alert('复制失败，请长按内容手动复制');
     return false;
   }
+}
+
+async function copyPasswordValue(value) {
+  return copyTextValue(value, '密码已复制');
+}
+
+function flashCopyButton(button) {
+  if (!button) return;
+  clearTimeout(button._copiedTimer);
+  if (!button.dataset.copyLabel) button.dataset.copyLabel = button.textContent;
+  button.classList.add('copied');
+  button.textContent = '已复制';
+  button.setAttribute('aria-label', '已复制');
+  button._copiedTimer = setTimeout(() => {
+    button.classList.remove('copied');
+    button.textContent = button.dataset.copyLabel;
+    button.removeAttribute('aria-label');
+  }, 1100);
 }
 
 function flashCopied(button) {
@@ -2979,6 +2999,7 @@ async function deleteNote(note, ask = true) {
 
 function openEditNoteModal(note) {
   state.editingNoteId = note.id;
+  state.editingNoteData = note;
   state.editingNoteCategory = note.category || defaultNoteCategoryName();
   state.editingNoteSubcat = note.subcategory || '';
   state.editDate = dayKey(note.date || Date.now());
@@ -3135,6 +3156,7 @@ function renderNoteEditSubcats() {
 function closeNoteModal() {
   $('#note-modal').classList.add('hidden');
   state.editingNoteId = null;
+  state.editingNoteData = null;
   state.editingNoteCategory = null;
   state.editingNoteSubcat = '';
 }
@@ -5399,10 +5421,28 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
 });
 $('#note-modal-cancel').addEventListener('click', closeNoteModal);
     $('#note-modal-confirm').addEventListener('click', handleSaveNote);
+    $('#note-modal-copy').addEventListener('click', async () => {
+      const note = state.editingNoteData;
+      if (!note) return;
+      const value = Core.noteCopyText(note);
+      if (!value) {
+        alert('这条记录没有可复制的内容');
+        return;
+      }
+      if (await copyTextValue(value, '内容已复制')) flashCopyButton($('#note-modal-copy'));
+    });
     $('#edit-note-date-open').addEventListener('click', openEditDateSheet);
     bindSecretToggle('#password-edit-value', '#password-edit-toggle');
     $('#password-modal-cancel').addEventListener('click', closePasswordModal);
     $('#password-modal-confirm').addEventListener('click', handleSavePassword);
+    $('#password-modal-copy').addEventListener('click', async () => {
+      const value = $('#password-edit-value').value;
+      if (!value) {
+        alert('这条密码还没有实际密码');
+        return;
+      }
+      if (await copyPasswordValue(value)) flashCopyButton($('#password-modal-copy'));
+    });
     $('#edit-password-date-open').addEventListener('click', openEditDateSheet);
 
     // 「我的」页：一键清掉折叠记忆

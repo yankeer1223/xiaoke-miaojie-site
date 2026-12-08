@@ -45,6 +45,27 @@
     return Number(n).toFixed(2).replace(/\.00$/, '');
   }
 
+  // 顺手记详情里的“复制内容”：只复制用户写下的内容，不带分类、日期、提醒时间等辅助信息
+  function noteCopyText(note) {
+    const n = note || {};
+    const items = Array.isArray(n.items)
+      ? n.items.map((it) => ({
+        text: String((it && it.text) || '').trim(),
+        done: !!(it && it.done),
+      })).filter((it) => it.text)
+      : [];
+    const explicitTitle = String(n.title || '').trim();
+    const title = explicitTitle || String(n.text || '').trim();
+    let body = explicitTitle ? String(n.text || '').trim() : '';
+    if (body === '清单' && items.length) body = '';
+    if (body === '提醒' && n.category === '提醒') body = '';
+    const remark = n.remark != null
+      ? String(n.remark || '').trim()
+      : (Array.isArray(n.tags) ? n.tags.map(String).filter(Boolean).join('、') : '');
+    const checklist = items.map((it) => `${it.done ? '☑' : '☐'} ${it.text}`).join('\n');
+    return [title, body, checklist, remark].filter(Boolean).join('\n');
+  }
+
   /* ---------- 日期与范围 ---------- */
   // 这一天的 0 点，用来按天分组
   function dayKey(ts) {
@@ -481,6 +502,7 @@
     escapeHtml,
     fmtTime,
     fmtAmount,
+    noteCopyText,
     dayKey,
     combineDayAndTime,
     monthStart,

@@ -996,7 +996,12 @@ body.kb-open {
   display: none;
 }
 .stats-range-bar {
-  margin: -2px 0 12px;
+  position: sticky;
+  top: 0;
+  z-index: 7;
+  margin: -2px -16px 4px;
+  padding: 4px 16px 6px;
+  background: var(--bg);
 }
 .stats-range-bar .sort-switch {
   width: 100%;
@@ -1621,11 +1626,27 @@ body.kb-open {
 .note-entry-title,
 .password-row .item-title {
   display: -webkit-box;
+  font-size: 15px;
   overflow: hidden;
   white-space: normal;
   word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+.note-entry.has-note-body .note-entry-title {
+  -webkit-line-clamp: 1;
+}
+.note-entry-body {
+  display: block;
+  min-width: 0;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--fs-14);
+  font-weight: 400;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .note-meta-line {
   display: flex;
@@ -1647,6 +1668,7 @@ body.kb-open {
 .item-sub.note-entry-sub {
   margin-top: 0;
   line-height: 1.4;
+  font-size: var(--fs-11);
 }
 .note-actions {
   display: flex;
@@ -2131,6 +2153,14 @@ body.kb-open {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 16px;
+}
+.modal-actions .modal-copy-btn {
+  margin-right: auto;
+}
+.modal-copy-btn.copied {
+  border-color: rgba(27, 127, 95, 0.35);
+  background: var(--mint-tint);
+  color: var(--success);
 }
 
 /* ===== 分类管理：记账 / 顺手记 两组 ===== */
