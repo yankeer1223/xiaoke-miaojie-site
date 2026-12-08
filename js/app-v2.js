@@ -665,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v134';
+const BUILD_VERSION = 'v135';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -5425,9 +5425,7 @@ $('#note-modal-cancel').addEventListener('click', closeNoteModal);
     syncDetailFilterLabel();
     syncFilterSheet();
     clearTimeout(window.__mjBootSlowTimer);
-    const reducedMotion = typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const minSplashMs = reducedMotion ? 260 : 1050;
+    const minSplashMs = 650;
     const elapsed = performance.now() - (Number(window.__mjBootStartedAt) || performance.now());
     setTimeout(() => document.documentElement.classList.add('app-ready'),
       Math.max(0, minSplashMs - elapsed));
