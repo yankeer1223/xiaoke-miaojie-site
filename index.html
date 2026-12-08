@@ -6,13 +6,13 @@
   <meta name="theme-color" content="#FAF1EB" />
   <meta name="description" content="小可秒记 - 完全由你说了算的快速记录应用" />
   <!-- 当前构建号：页面里的自动更新检查会拿它和服务器上的 index.html 比对 -->
-  <meta name="app-build" content="130" />
+  <meta name="app-build" content="131" />
   <title>小可秒记</title>
-  <link rel="manifest" href="./manifest.json?v=130" />
-  <link rel="icon" href="./icons/icon-192.png?v=130" type="image/png" />
-  <link rel="preload" as="image" href="./icons/xiaoke-ip-idle.png?v=130" fetchpriority="high" />
+  <link rel="manifest" href="./manifest.json?v=131" />
+  <link rel="icon" href="./icons/icon-192.png?v=131" type="image/png" />
+  <link rel="preload" as="image" href="./icons/xiaoke-ip-idle.png?v=131" fetchpriority="high" />
   <!-- iOS 加到主屏幕：它**不认 SVG**，必须有 PNG，否则桌面上的图标是空白/截图 -->
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png?v=130" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png?v=131" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="秒记" />
@@ -54,6 +54,12 @@
       });
     })();
   </script>
+  <script>
+    window.__mjBootStartedAt = performance.now();
+    window.__mjBootSlowTimer = setTimeout(function () {
+      document.documentElement.classList.add('boot-slow');
+    }, 7000);
+  </script>
   <style>
     #boot-screen {
       position: fixed;
@@ -62,62 +68,198 @@
       display: grid;
       place-items: center;
       padding: 24px;
-      background: #FAF1EB;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 50% 38%, rgba(242, 177, 192, 0.2), transparent 34%),
+        #FAF1EB;
       color: #49302C;
       text-align: center;
+      opacity: 1;
+      visibility: visible;
+      transition: opacity 0.26s ease, visibility 0s linear 0.26s;
     }
-    html.app-ready #boot-screen,
+    html.app-ready #boot-screen {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
     html.boot-error #boot-screen {
       display: none;
     }
-    .boot-card {
+    .boot-inner {
       display: grid;
       justify-items: center;
-      gap: 10px;
-      padding: 26px 30px;
-      border: 1px solid #EAD7D0;
-      border-radius: 24px;
-      background: #FFFCFA;
-      box-shadow: 0 16px 40px rgba(80, 49, 40, 0.1);
+      width: min(320px, 84vw);
+      transform: translateY(-3vh);
     }
-    .boot-spinner {
-      width: 32px;
-      height: 32px;
-      border: 3px solid #F2B1C0;
-      border-top-color: #A63D5E;
+    .boot-cat-stage {
+      position: relative;
+      width: 156px;
+      height: 166px;
+      display: grid;
+      place-items: end center;
+    }
+    .boot-halo {
+      position: absolute;
+      left: 50%;
+      bottom: 4px;
+      width: 126px;
+      height: 34px;
       border-radius: 50%;
-      animation: bootSpin 0.8s linear infinite;
+      background: rgba(166, 61, 94, 0.12);
+      filter: blur(6px);
+      transform: translateX(-50%) scale(0.72);
+      animation: bootHalo 0.8s ease-out both;
     }
-    .boot-card strong {
-      font-size: 17px;
+    .boot-cat-wrap {
+      position: relative;
+      z-index: 1;
+      transform: translateY(24px) scale(0.86);
+      opacity: 0;
+      animation: bootCatIn 0.72s cubic-bezier(0.2, 0.86, 0.24, 1) 0.08s forwards;
     }
-    .boot-card span {
-      font-size: 13px;
+    .boot-cat {
+      display: block;
+      width: 132px;
+      height: auto;
+      filter: drop-shadow(0 10px 16px rgba(92, 59, 49, 0.13));
+      transform-origin: 50% 86%;
+      animation: bootBreathe 2.2s ease-in-out 0.9s infinite;
+    }
+    .boot-spark {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #E893A8;
+      opacity: 0;
+      animation: bootSpark 0.8s ease-out 0.52s both;
+    }
+    .boot-spark.one { left: 10px; top: 54px; }
+    .boot-spark.two { right: 8px; top: 32px; animation-delay: 0.66s; }
+    .boot-spark.three {
+      right: 21px;
+      top: 91px;
+      width: 6px;
+      height: 6px;
+      background: #F4C9D3;
+      animation-delay: 0.78s;
+    }
+    .boot-brand {
+      margin-top: -2px;
+      opacity: 0;
+      transform: translateY(10px);
+      animation: bootCopyIn 0.46s ease-out 0.38s forwards;
+    }
+    .boot-brand strong {
+      display: block;
+      color: #49302C;
+      font-size: 25px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+    }
+    .boot-brand span {
+      display: block;
+      margin-top: 7px;
       color: #806A64;
+      font-size: 13px;
+      letter-spacing: 0.04em;
     }
-    .boot-card button {
-      min-height: 40px;
-      padding: 0 18px;
+    .boot-progress {
+      width: 88px;
+      height: 3px;
+      margin-top: 22px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: rgba(166, 61, 94, 0.12);
+    }
+    .boot-progress::after {
+      content: '';
+      display: block;
+      width: 38%;
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, #F2B1C0, #A63D5E);
+      animation: bootProgress 0.9s ease-in-out both;
+    }
+    .boot-retry {
+      min-height: 38px;
+      margin-top: 15px;
+      padding: 0 17px;
       border: 1px solid #EAD7D0;
       border-radius: 999px;
       background: #F9E3E5;
       color: #A63D5E;
       font: inherit;
+      font-size: 13px;
       font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
     }
-    @keyframes bootSpin {
-      to { transform: rotate(360deg); }
+    html.boot-slow .boot-retry {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    @keyframes bootCatIn {
+      to { transform: translateY(0) scale(1); opacity: 1; }
+    }
+    @keyframes bootBreathe {
+      0%, 100% { transform: scale(1) translateY(0); }
+      50% { transform: scale(1.025) translateY(-2px); }
+    }
+    @keyframes bootHalo {
+      to { transform: translateX(-50%) scale(1); opacity: 1; }
+    }
+    @keyframes bootSpark {
+      0% { opacity: 0; transform: scale(0.3) translateY(5px); }
+      45% { opacity: 1; transform: scale(1) translateY(-3px); }
+      100% { opacity: 0; transform: scale(0.45) translateY(-12px); }
+    }
+    @keyframes bootCopyIn {
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes bootProgress {
+      0% { transform: translateX(-120%); }
+      62% { transform: translateX(88%); }
+      100% { transform: translateX(170%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .boot-cat-wrap,
+      .boot-brand {
+        opacity: 1;
+        transform: none;
+        animation: none;
+      }
+      .boot-cat,
+      .boot-halo,
+      .boot-spark,
+      .boot-progress::after {
+        animation: none;
+      }
+      #boot-screen { transition-duration: 0.12s; }
     }
   </style>
-  <link rel="stylesheet" href="./css/style.css?v=130" />
+  <link rel="stylesheet" href="./css/style.css?v=131" />
 </head>
 <body>
   <div id="boot-screen" role="status" aria-live="polite">
-    <div class="boot-card">
-      <div class="boot-spinner" aria-hidden="true"></div>
-      <strong>正在打开小可秒记</strong>
-      <span>第一次加载会稍慢，请稍候</span>
-      <button type="button" onclick="location.reload()">重新加载</button>
+    <div class="boot-inner">
+      <div class="boot-cat-stage" aria-hidden="true">
+        <span class="boot-halo"></span>
+        <span class="boot-spark one"></span>
+        <span class="boot-spark two"></span>
+        <span class="boot-spark three"></span>
+        <div class="boot-cat-wrap">
+          <img class="boot-cat" src="./icons/xiaoke-ip-idle.png" alt="" fetchpriority="high">
+        </div>
+      </div>
+      <div class="boot-brand">
+        <strong>小可秒记</strong>
+        <span>每一笔，每一句，随手记下。</span>
+      </div>
+      <div class="boot-progress" aria-hidden="true"></div>
+      <button type="button" class="boot-retry" onclick="location.reload()">重新加载</button>
     </div>
   </div>
   <!-- 初始化失败时在这里把原因写出来。不能只弹个 alert 就留一片空白，
@@ -615,7 +757,7 @@
   <!-- 逻辑分两层：core.js 是纯逻辑（可单测），app-v2.js 是界面与数据库。
        顺序不能换，app-v2.js 启动时会去读 window.MiaojiaCore。
        （原 js/app.js 保留未删，回滚只需把下面改回 ./js/app.js） -->
-  <script src="./js/core.js?v=130"></script>
-  <script src="./js/app-v2.js?v=130"></script>
+  <script src="./js/core.js?v=131"></script>
+  <script src="./js/app-v2.js?v=131"></script>
 </body>
 </html>
