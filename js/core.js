@@ -395,6 +395,27 @@
     return result;
   }
 
+  // 每日支出图表的坐标范围、最高日和日均值。按自然日计算，零支出日也计入平均。
+  function dayChartMetrics(days) {
+    const list = Array.isArray(days) ? days : [];
+    const values = list.map((d) => Math.max(0, Number(d.expense) || 0));
+    const total = values.reduce((sum, value) => sum + value, 0);
+    const max = values.reduce((value, current) => Math.max(value, current), 0);
+    let axisMax = 0;
+    if (max > 0) {
+      const magnitude = Math.pow(10, Math.floor(Math.log10(max)));
+      const ratio = max / magnitude;
+      const factor = ratio <= 1 ? 1 : ratio <= 2 ? 2 : ratio <= 5 ? 5 : 10;
+      axisMax = factor * magnitude;
+    }
+    return {
+      max,
+      maxIndex: max > 0 ? values.indexOf(max) : -1,
+      average: list.length ? total / list.length : 0,
+      axisMax,
+    };
+  }
+
   /* ---------- 本机偏好（只存"怎么看"，业务数据仍在 IndexedDB） ---------- */
   // 传一个 storage（浏览器里是 localStorage），测试时传假对象即可
   function createPrefs(storage) {
@@ -481,6 +502,7 @@
     sortByMode,
     groupBy,
     summarize,
+    dayChartMetrics,
     createPrefs,
   };
 });

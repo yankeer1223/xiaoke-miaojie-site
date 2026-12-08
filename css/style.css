@@ -2484,12 +2484,12 @@ body.kb-open {
   }
 }
 
-.stat-days {
-  display: flex;
-  align-items: stretch;
-  gap: 3px;
-  height: 112px;
-  padding: 9px 10px 10px;
+.stat-days-chart {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  grid-template-rows: 150px 22px;
+  column-gap: 7px;
+  padding: 12px 10px 8px;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.55), transparent),
     var(--card);
@@ -2497,11 +2497,62 @@ body.kb-open {
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-card);
 }
-.stat-day-col {
+.stat-days-y-axis {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1;
+  color: var(--text-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.stat-days-y-axis span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.stat-days-y-axis span:first-child { top: 24px !important; transform: none; }
+.stat-days-y-axis span:nth-child(2) { top: calc(50% + 12px) !important; }
+.stat-days-y-axis span:last-child { bottom: 0 !important; transform: none; }
+.stat-days-plot {
+  position: relative;
+  grid-column: 2;
+  grid-row: 1;
+  height: 150px;
+  min-width: 0;
+}
+.stat-days-grid {
+  position: absolute;
+  top: 24px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-left: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  pointer-events: none;
+}
+.stat-days-grid::before,
+.stat-days-grid::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-top: 1px dashed rgba(128, 106, 100, 0.13);
+}
+.stat-days-grid::before { top: 0; }
+.stat-days-grid::after { top: 50%; }
+.stat-days {
+  position: absolute;
+  top: 24px;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
   align-items: stretch;
+  gap: 3px;
+}
+.stat-day-col {
+  position: relative;
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -2513,28 +2564,45 @@ body.kb-open {
   cursor: pointer;
 }
 .stat-day-value {
-  height: 15px;
-  overflow: hidden;
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--value-bottom) + 4px);
+  z-index: 4;
+  padding: 1px 3px;
+  border-radius: 5px;
+  background: var(--bg);
   color: var(--brand);
   font-size: 9px;
-  line-height: 15px;
+  line-height: 13px;
   text-align: center;
   opacity: 0;
   white-space: nowrap;
+  transform: translateX(-50%);
   transition: opacity 0.18s ease;
 }
 .stat-days.show-values .stat-day-value { opacity: 1; }
-.stat-days:not(.show-values) .stat-day-value { height: 0; }
-.stat-day-track {
-  display: flex;
-  align-items: flex-end;
-  width: 100%;
-  flex: 1;
-  min-height: 0;
+.stat-day-col.active .stat-day-value { opacity: 1; }
+.stat-day-value.max-value {
+  opacity: 1;
+  padding: 2px 5px;
+  background: var(--brand);
+  color: var(--on-brand);
+  font-weight: 600;
+}
+.stat-day-col.edge-start .stat-day-value {
+  left: 0;
+  transform: none;
+}
+.stat-day-col.edge-end .stat-day-value {
+  right: 0;
+  left: auto;
+  transform: none;
 }
 .stat-day-bar {
-  width: 100%;
-  min-height: 2px;
+  position: absolute;
+  right: 12%;
+  bottom: 0;
+  left: 12%;
   border-radius: 3px 3px 0 0;
   background: linear-gradient(180deg, var(--brand-soft), #DA7895);
   transition: filter 0.16s ease, transform 0.16s ease;
@@ -2545,6 +2613,47 @@ body.kb-open {
 .stat-day-col.active .stat-day-bar {
   filter: saturate(1.18) brightness(0.96);
   transform: scaleX(1.18);
+}
+.stat-day-col.max .stat-day-bar {
+  background: linear-gradient(180deg, #ECA0B4, var(--brand));
+}
+.stat-days-average {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  border-top: 1px dashed var(--mint-fg);
+  pointer-events: none;
+}
+.stat-days-average span {
+  position: absolute;
+  top: -17px;
+  right: 1px;
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--mint-fg);
+  font-size: 9px;
+  line-height: 13px;
+  white-space: nowrap;
+}
+.stat-days-average.label-left span {
+  right: auto;
+  left: 1px;
+}
+.stat-days-x-axis {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  color: var(--text-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.stat-days-x-axis span {
+  position: absolute;
+  top: 5px;
+  white-space: nowrap;
+  transform: translateX(-50%);
 }
 .stat-days-picker {
   display: flex;

@@ -665,7 +665,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v135';
+const BUILD_VERSION = 'v137';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -4617,7 +4617,15 @@ function ensureStatsPanes() {
       <div class="stat-section stat-days-section">
         <div class="stat-section-title">每天花了多少</div>
         <div class="stat-days-picker" aria-live="polite"></div>
-        <div class="stat-days"></div>
+        <div class="stat-days-chart">
+          <div class="stat-days-y-axis" aria-hidden="true"></div>
+          <div class="stat-days-plot">
+            <div class="stat-days-grid" aria-hidden="true"></div>
+            <div class="stat-days"></div>
+            <div class="stat-days-average" aria-hidden="true"><span></span></div>
+          </div>
+          <div class="stat-days-x-axis" aria-hidden="true"></div>
+        </div>
         <div class="stat-days-footer"></div>
       </div>`;
     track.appendChild(pane);
@@ -4849,49 +4857,93 @@ function renderStatDays(pane, days) {
   const box = pane.querySelector('.stat-days');
   const footer = pane.querySelector('.stat-days-footer');
   const picker = pane.querySelector('.stat-days-picker');
+  const yAxis = pane.querySelector('.stat-days-y-axis');
+  const xAxis = pane.querySelector('.stat-days-x-axis');
+  const grid = pane.querySelector('.stat-days-grid');
+  const averageLine = pane.querySelector('.stat-days-average');
   box.innerHTML = '';
   footer.innerHTML = '';
   picker.innerHTML = '';
+  yAxis.innerHTML = '';
+  xAxis.innerHTML = '';
+  grid.innerHTML = '';
+  averageLine.classList.add('hidden');
   if (!days.length) return;
 
-  const max = days.reduce((m, d) => Math.max(m, d.expense || 0), 0);
-  const showValues = days.length <= 7;
-  box.classList.toggle('show-values', showValues);
+  const metrics = Core.dayChartMetrics(days);
+  const { max, maxIndex, average, axisMax } = metrics;
+  box.classList.remove('show-values');
   box.setAttribute('aria-label', '每日支出柱状图，点按查看每天总额');
-  const maxIndex = Math.max(0, days.findIndex((d) => d.expense === max));
   const cols = [];
 
   const selectDay = (index) => {
     cols.forEach((col, i) => col.classList.toggle('active', i === index));
     const day = days[index];
-    picker.innerHTML = `<span>点按日柱查看每天支出</span><b>${fmtDayShort(day.day)} · ¥${fmtAmount(day.expense)}</b>`;
+    picker.innerHTML = `<span>${index === maxIndex ? '最高支出日' : '点按日柱查看每天支出'}</span><b>${fmtDayShort(day.day)} · ¥${fmtAmount(day.expense)}</b>`;
   };
 
   days.forEach((d, index) => {
     const col = document.createElement('button');
     col.type = 'button';
-    col.className = 'stat-day-col';
+    col.className = 'stat-day-col'
+      + (index === maxIndex ? ' max' : '')
+      + (index === 0 ? ' edge-start' : '')
+      + (index === days.length - 1 ? ' edge-end' : '');
     col.title = `${fmtDayLabel(d.day)}：¥${fmtAmount(d.expense)}`;
     col.setAttribute('aria-label', `${fmtDayShort(d.day)}支出${fmtAmount(d.expense)}元`);
+    const ratio = axisMax > 0 ? d.expense / axisMax : 0;
+    col.style.setProperty('--value-bottom', `${ratio * 100}%`);
     col.innerHTML = `
-      <span class="stat-day-value">${d.expense > 0 ? `¥${fmtAmount(d.expense)}` : ''}</span>
-      <span class="stat-day-track"><span class="stat-day-bar${d.expense > 0 ? '' : ' zero'}"></span></span>`;
+      <span class="stat-day-value${index === maxIndex ? ' max-value' : ''}">${d.expense > 0 ? `¥${fmtAmount(d.expense)}` : ''}</span>
+      <span class="stat-day-bar${d.expense > 0 ? '' : ' zero'}"></span>`;
     const bar = col.querySelector('.stat-day-bar');
-    // 有花的按比例给高度，没花的留 2% 当刻度，免得整行看着是空的
-    bar.style.height = `${max > 0 && d.expense > 0 ? Math.max(6, Math.round((d.expense / max) * 100)) : 2}%`;
+    bar.style.height = `${d.expense > 0 ? Math.max(2, ratio * 100) : 0.8}%`;
     col.addEventListener('click', () => selectDay(index));
     cols.push(col);
     box.appendChild(col);
   });
-  selectDay(maxIndex);
+  selectDay(maxIndex >= 0 ? maxIndex : 0);
+
+  const axisValue = (value) => value >= 10000
+    ? `¥${(value / 10000).toFixed(value >= 100000 ? 0 : 1).replace(/\.0$/, '')}万`
+    : `¥${fmtAmount(value)}`;
+  yAxis.innerHTML = axisMax > 0
+    ? `<span style="top:0">${axisValue(axisMax)}</span>
+       <span style="top:50%">${axisValue(axisMax / 2)}</span>
+       <span style="bottom:0">¥0</span>`
+    : '<span style="bottom:0">¥0</span>';
+
+  const xIndexes = days.length <= 7
+    ? days.map((_, index) => index)
+    : [0, Math.floor((days.length - 1) / 2), days.length - 1];
+  xIndexes.forEach((index, labelIndex) => {
+    const span = document.createElement('span');
+    span.textContent = days.length <= 7
+      ? String(new Date(days[index].day).getDate())
+      : fmtDayShort(days[index].day);
+    span.style.left = `${index / Math.max(1, days.length - 1) * 100}%`;
+    if (index === 0) span.style.transform = 'none';
+    else if (labelIndex === xIndexes.length - 1) span.style.transform = 'translateX(-100%)';
+    xAxis.appendChild(span);
+  });
+
+  if (average > 0 && axisMax > 0) {
+    const ratio = Math.max(0, Math.min(1, average / axisMax));
+    averageLine.style.top = `${24 + (1 - ratio) * 126}px`;
+    averageLine.querySelector('span').textContent = `日均 ¥${fmtAmount(average)}`;
+    averageLine.classList.toggle('label-left', maxIndex > (days.length - 1) / 2);
+    averageLine.classList.remove('hidden');
+  }
 
   const first = new Date(days[0].day);
   const last = new Date(days[days.length - 1].day);
   const label = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
   const left = document.createElement('span');
-  left.textContent = label(first);
+  left.textContent = days.length > 1 ? `${label(first)}–${label(last)}` : label(first);
   const right = document.createElement('span');
-  right.textContent = `共 ${days.length} 天 · 最高 ¥${fmtAmount(max)}`;
+  right.textContent = max > 0
+    ? `共 ${days.length} 天 · 最高 ${fmtDayShort(days[maxIndex].day)} ¥${fmtAmount(max)}`
+    : `共 ${days.length} 天 · 暂无支出`;
   footer.appendChild(left);
   footer.appendChild(right);
 }
