@@ -688,7 +688,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v141';
+const BUILD_VERSION = 'v142';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -2018,9 +2018,15 @@ function enableTagDrag(box, kind) {
   let startX = 0;
   let startY = 0;
 
+  // 分类按钮只承担点击与长按排序；阻止手机系统的文字放大镜、复制菜单和原生拖拽
+  box.addEventListener('contextmenu', (e) => e.preventDefault());
+  box.addEventListener('selectstart', (e) => e.preventDefault());
+  box.addEventListener('dragstart', (e) => e.preventDefault());
+
   box.addEventListener('pointerdown', (e) => {
     const chip = e.target.closest('.tag-chip');
     if (!chip) return;
+    chip.draggable = false;
     clearTimeout(pressTimer);
     armed = true;
     startX = e.clientX;
@@ -2057,6 +2063,11 @@ function enableTagDrag(box, kind) {
 }
 
 function liftChip(box, chip, x, y, pointerId) {
+  // 长按计时到点时清掉浏览器可能已产生的选区，只保留应用自己的拖拽影子
+  try {
+    const selection = window.getSelection && window.getSelection();
+    if (selection) selection.removeAllRanges();
+  } catch (err) { /* 选区 API 不可用时忽略 */ }
   const r = chip.getBoundingClientRect();
 
   // 跟着手指走的影子

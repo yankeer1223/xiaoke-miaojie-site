@@ -532,6 +532,9 @@ body.kb-open {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   box-shadow: var(--shadow-card);
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .record-box .tag-chip {
   /* 贴纸式分类：底色只做轻分区，选中后再抬一层 */
@@ -547,6 +550,10 @@ body.kb-open {
   min-width: 0;
   border-radius: 15px;
   font-size: clamp(11px, 3.1vw, 13px);
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .record-box .tag-chip > span:first-child {
   display: inline-flex;
@@ -594,6 +601,10 @@ body.kb-open {
   font-family: inherit;
   font-size: clamp(11px, 3.1vw, 13px);
   cursor: pointer;
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .record-box .tag-add-chip > span:first-child {
   display: inline-flex;
