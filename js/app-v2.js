@@ -688,7 +688,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v142';
+const BUILD_VERSION = 'v143';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -2070,19 +2070,20 @@ function liftChip(box, chip, x, y, pointerId) {
   } catch (err) { /* 选区 API 不可用时忽略 */ }
   const r = chip.getBoundingClientRect();
 
-  // 跟着手指走的影子
+  // 手指下保留当前分类的完整外观；原位只负责占位，避免视觉上出现两份分类
+  const kind = box.dataset.kind || 'expense';
   const float = document.createElement('div');
-  float.className = 'tag-float';
+  float.className = `tag-float record-box tag-float-${kind}`;
   float.style.left = `${r.left}px`;
   float.style.top = `${r.top}px`;
   float.style.width = `${r.width}px`;
   const ghost = document.createElement('span');
-  ghost.className = 'tag-chip lifted';
+  ghost.className = `${chip.className} lifted`;
   ghost.innerHTML = chip.innerHTML;
   float.appendChild(ghost);
   document.body.appendChild(float);
 
-  chip.classList.add('dragging'); // 原位留个坑
+  chip.classList.add('dragging'); // 原位只留不可见占位，保持网格槽位
   box.classList.add('drag-mode');
   if (box.setPointerCapture) {
     try { box.setPointerCapture(pointerId); } catch (err) { /* 合成事件没有真实 pointerId */ }

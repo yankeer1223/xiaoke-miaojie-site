@@ -779,7 +779,7 @@ body.kb-open {
   box-shadow: none;
   color: var(--brand);
 }
-/* 长按拎起来之后：手指下面跟一份浮动的影子，原位留一个半透明的坑 */
+/* 长按拎起来之后：原位只保留不可见占位，手指下只有一份高亮分类 */
 .tag-float {
   position: fixed;
   z-index: 60;
@@ -798,13 +798,25 @@ body.kb-open {
   box-shadow: 0 8px 22px rgba(176, 60, 99, 0.28);
   animation: tagLift 0.14s ease-out both;
 }
+.tag-float-income .tag-chip.lifted {
+  border-color: var(--mint-fg);
+  background: var(--mint-tint);
+  color: var(--mint-fg);
+  box-shadow: 0 8px 22px rgba(45, 122, 100, 0.22);
+}
+.tag-float-note .tag-chip.lifted {
+  border-color: var(--neutral-fg);
+  background: #F0E9E5;
+  color: var(--neutral-fg);
+  box-shadow: 0 8px 22px rgba(73, 48, 44, 0.16);
+}
 @keyframes tagLift {
   from { transform: scale(1); }
   to   { transform: scale(1.12); }
 }
 .tag-chip.dragging {
-  opacity: 0.28;
-  border-style: dashed;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .card {
