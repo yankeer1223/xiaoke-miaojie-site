@@ -66,6 +66,16 @@
     return [title, body, checklist, remark].filter(Boolean).join('\n');
   }
 
+  // 明细外层快捷复制只取独立正文；没有独立正文时不显示入口
+  function noteBodyCopyText(note) {
+    const n = note || {};
+    if (!String(n.title || '').trim()) return '';
+    const body = String(n.text || '').trim();
+    if (body === '清单' && Array.isArray(n.items) && n.items.length) return '';
+    if (body === '提醒' && n.category === '提醒') return '';
+    return body;
+  }
+
   /* ---------- 日期与范围 ---------- */
   // 这一天的 0 点，用来按天分组
   function dayKey(ts) {
@@ -503,6 +513,7 @@
     fmtTime,
     fmtAmount,
     noteCopyText,
+    noteBodyCopyText,
     dayKey,
     combineDayAndTime,
     monthStart,

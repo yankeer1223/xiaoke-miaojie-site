@@ -73,13 +73,10 @@ function safeStorage() {
   try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch (e) { return null; }
 }
 const prefs = Core.createPrefs(safeStorage());
-const loadFilterPref = (key) => prefs.getFilter(key);
-const saveFilterPref = (key, value) => prefs.setFilter(key, value);
 
-// 明细页把原来的「记账 / 顺手记」两个列表合成了一个，偏好也合并成一份。
-// 第一次进来时继承「记账」那一份，用户原来选的排序/筛选不会白设。
+// 明细页把原来的「记账 / 顺手记」两个列表合成了一个，排序偏好合并成一份。
+// 筛选改为按子类型在内存中分别保存，冷启动固定回到各类型默认值。
 if (!prefs.hasSort('detail')) prefs.setSort('detail', prefs.getSort('bills'));
-if (!prefs.hasFilter('detail')) prefs.setFilter('detail', prefs.getFilter('bills'));
 
 /* ---------- 列表行的小图标 ----------
  * 以前每行挂两个「编辑」「删除」文字按钮，一屏全是字。现在换成图标按钮：
@@ -590,6 +587,14 @@ function initialDetailType() {
   return DETAIL_TYPES.indexOf(v) >= 0 ? v : 'expense';
 }
 
+const DETAIL_FILTER_DEFAULTS = {
+  expense: { range: 'thisMonth', day: 0, endDay: 0, category: '' },
+  income: { range: 'thisMonth', day: 0, endDay: 0, category: '' },
+  notes: { range: 'all', day: 0, endDay: 0, category: '' },
+};
+const initialDetailTypeValue = initialDetailType();
+const initialDetailFilter = DETAIL_FILTER_DEFAULTS[initialDetailTypeValue];
+
 const state = {
   selectedCat: null, // 记账卡当前选中的分类
   selectedSubcat: '', // 记录卡当前选中的二级分类（空 = 不选）
@@ -618,12 +623,17 @@ const state = {
   editingPasswordId: null,     // 密码编辑弹窗里的记录 ID
   // 明细页看哪一类：'expense' | 'income' | 'notes'
   // （条目上的 kind:'bills' 是另一回事，表示它来自 records 表）
-  detailType: initialDetailType(),
+  detailType: initialDetailTypeValue,
   detailTypeManual: isManualDetailType(), // 用户是否手动点过类型按钮
-  detailRange: loadFilterPref('detail'), // 'all' | 'week' | 'thisMonth' | 'lastMonth' | 'day'
-  detailDay: Number(prefs.getValue('detail-day', '')) || 0, // 选了「某一天」时，那天的 0 点时间戳
-  detailEndDay: Number(prefs.getValue('detail-end-day', '')) || 0,
-  detailCategory: prefs.getValue('detail-category', ''), // 空 = 全部分类
+  detailFilters: {
+    expense: { ...DETAIL_FILTER_DEFAULTS.expense },
+    income: { ...DETAIL_FILTER_DEFAULTS.income },
+    notes: { ...DETAIL_FILTER_DEFAULTS.notes },
+  },
+  detailRange: initialDetailFilter.range, // 冷启动：支出 / 收入本月，顺手记全部
+  detailDay: initialDetailFilter.day,
+  detailEndDay: initialDetailFilter.endDay,
+  detailCategory: initialDetailFilter.category,
   detailSearch: '', // 当前明细类型 / 分类内的本地搜索
   // 统计页范围：本次会话第一次进入默认「今日」，之后离开再回来沿用上次范围
   statsRange: 'today',
@@ -634,12 +644,24 @@ const state = {
 
 let companionTimer = 0;
 
-// 老数据兼容：只存了 range='day' 却没存具体哪一天，就退回「全部」
-if (state.detailRange === 'day' && !state.detailDay) state.detailRange = 'all';
-if (state.detailRange === 'day' && !state.detailEndDay) state.detailEndDay = state.detailDay;
-if (state.detailRange !== 'day') {
-  state.detailDay = 0;
-  state.detailEndDay = 0;
+function storeActiveDetailFilter() {
+  const type = state.detailType;
+  if (!DETAIL_TYPES.includes(type)) return;
+  state.detailFilters[type] = {
+    range: state.detailRange,
+    day: state.detailDay,
+    endDay: state.detailEndDay,
+    category: state.detailCategory || '',
+  };
+}
+
+function loadStoredDetailFilter(type) {
+  const filter = state.detailFilters[type] || DETAIL_FILTER_DEFAULTS[type];
+  state.detailRange = filter.range;
+  state.detailDay = filter.day || 0;
+  state.detailEndDay = filter.endDay || 0;
+  state.detailCategory = filter.category || '';
+  state.detailSearch = '';
 }
 
 // 最近一条记录属于哪一类（支出 / 收入 / 顺手记），都没有就默认支出
@@ -666,7 +688,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v140';
+const BUILD_VERSION = 'v141';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1606,10 +1628,7 @@ function openPasswordBook(categoryName = '') {
   state.detailCategory = targetCategory;
   state.detailSearch = '';
   prefs.setValue('detail-type', 'notes');
-  saveFilterPref('detail', 'all');
-  prefs.setValue('detail-day', '');
-  prefs.setValue('detail-end-day', '');
-  prefs.setValue('detail-category', targetCategory);
+  storeActiveDetailFilter();
   syncTypeButtons();
   switchTab('page-detail');
 }
@@ -1886,6 +1905,17 @@ function renderTagRows() {
       chip.innerHTML = `<span>${escapeHtml(cat.icon)}</span><span>${escapeHtml(cat.name)}</span>`;
       box.appendChild(chip);
     });
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'tag-add-chip';
+    add.dataset.kind = kind;
+    add.innerHTML = '<span>＋</span><span>新增分类</span>';
+    add.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const type = kind === 'note' ? 'note' : 'expense';
+      openEditCategoryModal(null, type, kind, '');
+    });
+    box.appendChild(add);
   });
   syncRecordGroup();
   syncTagChips();
@@ -2436,7 +2466,7 @@ async function renderDetail() {
   if (state.detailCategory && !detailCatsForType(state.detailType).some((c) => c.name === state.detailCategory)) {
     state.detailCategory = '';
     state.detailSearch = '';
-    prefs.setValue('detail-category', '');
+    storeActiveDetailFilter();
   }
 
   renderAllDetailPanes();
@@ -2699,6 +2729,12 @@ $('#page-detail').addEventListener('click', async (e) => {
   }
   if (e.target.closest('.del-note')) { await deleteNote(entry.data); return; }
   if (e.target.closest('[data-inline-note-item]')) return;
+  const quickCopy = e.target.closest('.note-body-copy');
+  if (quickCopy) {
+    const value = Core.noteBodyCopyText(entry.data);
+    if (await copyTextValue(value, '正文已复制')) flashCopied(quickCopy);
+    return;
+  }
   if (e.target.closest('.note-inline-edit')) {
     openEditNoteModal(entry.data);
     return;
@@ -2962,6 +2998,7 @@ function noteRow(n, hideCatName) {
   const checklistMeta = isChecklist ? `完成 ${doneCount}/${n.items.length}` : '';
   const sub = [hideCatName ? '' : catLabel, checklistMeta, noteRemarkText(n),
     hideCatName ? fmtTime(n.date) : hhmm(n.date)].filter(Boolean).join(' · ');
+  const quickCopyValue = Core.noteBodyCopyText(n);
   const expanded = Number(state.expandedNoteId) === Number(n.id);
   const item = document.createElement('div');
   item.className = 'list-item note-entry'
@@ -2979,6 +3016,7 @@ function noteRow(n, hideCatName) {
       <div class="note-meta-line">
         <div class="item-sub note-entry-sub">${remindHtml}${escapeHtml(sub)}</div>
         <div class="note-actions">
+          ${quickCopyValue ? iconBtn('note-body-copy', '复制正文', SVG_COPY, n.id) : ''}
           ${iconBtn('danger del-note', '删除', SVG_TRASH, n.id)}
         </div>
       </div>
@@ -4050,16 +4088,18 @@ function syncTypeButtons() {
 }
 
 async function applyDetailType(nextType, { animate = false, resetScroll = true } = {}) {
+  storeActiveDetailFilter();
   state.detailSearch = '';
   state.detailType = nextType;
+  loadStoredDetailFilter(nextType);
   state.detailTypeManual = true; // 手动选过就以他为准，别再被"最近一条记录"带跑
   prefs.setValue('detail-type', nextType);
   // 换类型后，原来选的分类可能不属于这一组（比如餐饮 → 收入），自动回到「全部分类」
   if (state.detailCategory && !detailCatsForType().some((c) => c.name === state.detailCategory)) {
     state.detailCategory = '';
     state.detailSearch = '';
-    prefs.setValue('detail-category', '');
   }
+  storeActiveDetailFilter();
   syncTypeButtons();
   syncDetailSearchBar(nextType);
   renderAllDetailPanes({ sync: false });
@@ -4198,10 +4238,7 @@ function setDetailFilter(patch) {
       [state.detailDay, state.detailEndDay] = [state.detailEndDay, state.detailDay];
     }
   }
-  saveFilterPref('detail', state.detailRange);
-  prefs.setValue('detail-day', state.detailDay || '');
-  prefs.setValue('detail-end-day', state.detailEndDay || '');
-  prefs.setValue('detail-category', state.detailCategory || '');
+  storeActiveDetailFilter();
   syncDetailFilterLabel();
   syncFilterSheet();
   renderDetail();
@@ -4941,6 +4978,7 @@ function renderStatCats(pane, list, type) {
     // 点图例跳到明细，并真正筛出这一分类（时间范围沿用统计页当前选的范围）
     if (!c.isOther) {
       row.addEventListener('click', () => {
+        storeActiveDetailFilter();
         state.detailType = isIncome ? 'income' : 'expense';
         state.detailTypeManual = true;
         prefs.setValue('detail-type', state.detailType);
@@ -4956,10 +4994,7 @@ function renderStatCats(pane, list, type) {
           state.detailDay = 0;
         }
         state.detailCategory = c.name;
-        saveFilterPref('detail', state.detailRange);
-        prefs.setValue('detail-day', state.detailDay || '');
-        prefs.setValue('detail-end-day', state.detailEndDay || '');
-        prefs.setValue('detail-category', c.name);
+        storeActiveDetailFilter();
         syncTypeButtons();
         syncDetailFilterLabel();
         syncFilterSheet();
