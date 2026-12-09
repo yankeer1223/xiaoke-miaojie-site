@@ -612,7 +612,7 @@ const state = {
   ckDraft: null,        // 清单模式里正在编辑的项目列表（保存时才写库）             // 当前卡片长什么样：'expense' | 'income' | 'note' | 'remind'
   recordDate: 0,         // 新记录归属的自然日（0 = 尚未打开卡片）
   editingNoteId: null,         // 当前编辑的顺手记ID
-  editingNoteData: null,       // 当前编辑的顺手记快照，供详情内“复制内容”使用
+  viewingNoteData: null,       // 当前正在查看的顺手记快照
   editingNoteCategory: null,   // 顺手记编辑弹窗里选中的分类
   editingNoteSubcat: '',       // 顺手记编辑弹窗里选中的二级分类
   editingPasswordId: null,     // 密码编辑弹窗里的记录 ID
@@ -666,7 +666,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v138';
+const BUILD_VERSION = 'v139';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -811,13 +811,11 @@ function renderCardChecklist() {
     row.querySelector('.ck-box').addEventListener('change', (e) => {
       it.done = e.target.checked;
       row.classList.toggle('done', it.done);
-      updateCkProgress('#ck-progress-head', state.ckDraft);
     });
     row.querySelector('.ck-text').addEventListener('input', (e) => { it.text = e.target.value; });
     row.querySelector('.ck-del').addEventListener('click', () => { state.ckDraft.splice(i, 1); renderCardChecklist(); });
     box.appendChild(row);
   });
-  updateCkProgress('#ck-progress-head', state.ckDraft);
   // 「＋ 加一项」的监听**只在这里之外的 renderNoteCard 里绑一次**：
   // 原来写在这里（每次重绘都绑）→ 点一下会叠加多个监听 → 一次加出好几条（真机 bug）。
 }
@@ -1538,21 +1536,6 @@ function renderNoteCard(cat) {
         <button type="button" data-clear="1">清除</button>
       </div>` : ''}
       ${state.noteChecklist ? `<div class="ck-block">
-        <div class="ck-progress-head" id="ck-progress-head">
-          <div class="ck-ring">
-            <svg viewBox="0 0 36 36" aria-hidden="true">
-              <circle class="ck-ring-bg" cx="18" cy="18" r="15"></circle>
-              <circle class="ck-ring-fill" cx="18" cy="18" r="15"></circle>
-            </svg>
-            <b class="ck-ring-num">0/0</b>
-          </div>
-          <div class="ck-progress-copy">
-            <div class="ck-progress-title">清单进度</div>
-            <div class="ck-progress-sub">还没有项目</div>
-          </div>
-          <img class="ck-mascot hidden" src="./icons/xiaoke-ip-cheer.png" alt=""
-            loading="lazy" decoding="async">
-        </div>
         <div class="ck-items" id="ck-items"></div>
         <button type="button" id="ck-add" class="ck-add">＋ 加一项</button>
       </div>` : ''}
@@ -2426,7 +2409,7 @@ function renderDetailPane(type, data, range, category) {
   empty.classList.add('hidden');
   empty.style.display = 'none';
   if (isNote && category) {
-    data.entries.forEach((entry) => box.appendChild(entryRow(entry, true, true)));
+    data.entries.forEach((entry) => box.appendChild(entryRow(entry, true)));
     return;
   }
   groupBy(data.entries, (e) => dayKey(e.data.date)).forEach((items) => {
@@ -2552,9 +2535,9 @@ function detailSearchEmpty(query) {
 }
 
 // 一条条目 -> 一行 DOM
-function entryRow(entry, hideCatName, hideTime = false) {
+function entryRow(entry, hideCatName) {
   if (entry.kind === 'bills') return billRow(entry.data, hideCatName);
-  return noteRow(entry.data, hideCatName, hideTime);
+  return noteRow(entry.data, hideCatName);
 }
 
 // 空列表提示语：分清楚是"筛出来是空的"还是"本来就没有"
@@ -2711,11 +2694,21 @@ $('#page-detail').addEventListener('click', async (e) => {
       if (await copyPasswordValue(entry.data.password || '')) flashCopied(copy);
       return;
     }
-    openEditPasswordModal(entry.data);
+    openNoteView(entry.data);
     return;
   }
   if (e.target.closest('.del-note')) { await deleteNote(entry.data); return; }
-  openEditNoteModal(entry.data);
+  const copy = e.target.closest('.note-copy');
+  if (copy) {
+    const value = Core.noteCopyText(entry.data);
+    if (!value) {
+      alert('这条记录没有可复制的内容');
+      return;
+    }
+    if (await copyTextValue(value, '内容已复制')) flashCopied(copy);
+    return;
+  }
+  openNoteView(entry.data);
 });
 
 // 从一行 DOM 反查它在缓存里的条目（必须 kind + id 一起比）
@@ -2864,8 +2857,8 @@ async function handleSaveRecord() {
   });
 }
 
-// 一条顺手记（inGroup = 在分类分组里，副标题就不重复写分类名了）
-function noteRow(n, hideCatName, hideTime = false) {
+// 一条顺手记（hideCatName = 当前是只看分类，列表里不再重复分类名）
+function noteRow(n, hideCatName) {
   if (isPasswordCategory(n.category)) return passwordRow(n);
   const cat = topCatsOfType('note').find((c) => c.name === n.category) || null;
   const due = n.remindAt && !n.remindDone && n.remindAt <= Date.now();
@@ -2879,7 +2872,8 @@ function noteRow(n, hideCatName, hideTime = false) {
   const doneCount = isChecklist ? n.items.filter((it) => it.done).length : 0;
   const checklistMeta = isChecklist ? `完成 ${doneCount}/${n.items.length}` : '';
   const sub = [hideCatName ? '' : catLabel, checklistMeta, noteRemarkText(n),
-    hideTime ? '' : (hideCatName ? fmtTime(n.date) : hhmm(n.date))].filter(Boolean).join(' · ');
+    hideCatName ? fmtTime(n.date) : hhmm(n.date)].filter(Boolean).join(' · ');
+  const copyLabel = isChecklist ? '复制清单' : '复制正文';
   const item = document.createElement('div');
   item.className = 'list-item note-entry' + (noteBody ? ' has-note-body' : '');
   item.dataset.id = n.id;
@@ -2894,6 +2888,7 @@ function noteRow(n, hideCatName, hideTime = false) {
       <div class="note-meta-line">
         <div class="item-sub note-entry-sub">${remindHtml}${escapeHtml(sub)}</div>
         <div class="note-actions">
+          ${iconBtn('note-copy', copyLabel, SVG_COPY, n.id)}
           ${iconBtn('danger del-note', '删除', SVG_TRASH, n.id)}
         </div>
       </div>
@@ -2953,23 +2948,13 @@ async function copyPasswordValue(value) {
   return copyTextValue(value, '密码已复制');
 }
 
-function flashCopyButton(button) {
-  if (!button) return;
-  clearTimeout(button._copiedTimer);
-  if (!button.dataset.copyLabel) button.dataset.copyLabel = button.textContent;
-  button.classList.add('copied');
-  button.textContent = '已复制';
-  button.setAttribute('aria-label', '已复制');
-  button._copiedTimer = setTimeout(() => {
-    button.classList.remove('copied');
-    button.textContent = button.dataset.copyLabel;
-    button.removeAttribute('aria-label');
-  }, 1100);
-}
-
 function flashCopied(button) {
   if (!button) return;
   clearTimeout(button._copiedTimer);
+  const label = button.dataset.copyLabel
+    || button.getAttribute('aria-label')
+    || '复制';
+  button.dataset.copyLabel = label;
   button.classList.add('copied');
   button.innerHTML = SVG_CHECK;
   button.setAttribute('aria-label', '已复制');
@@ -2977,8 +2962,8 @@ function flashCopied(button) {
   button._copiedTimer = setTimeout(() => {
     button.classList.remove('copied');
     button.innerHTML = SVG_COPY;
-    button.setAttribute('aria-label', '复制密码');
-    button.title = '复制密码';
+    button.setAttribute('aria-label', label);
+    button.title = label;
   }, 1100);
 }
 
@@ -2997,9 +2982,121 @@ async function deleteNote(note, ask = true) {
   });
 }
 
+function closeNoteView() {
+  $('#note-view-modal').classList.add('hidden');
+  state.viewingNoteData = null;
+}
+
+function openNoteView(note) {
+  renderNoteView(note);
+  $('#note-view-modal').classList.remove('hidden');
+}
+
+function renderNoteView(note) {
+  state.viewingNoteData = note;
+  const isPassword = isPasswordCategory(note.category);
+  const cat = topCatsOfType('note').find((c) => c.name === note.category) || null;
+  const catLabel = cat
+    ? `${cat.icon} ${cat.name}${note.subcategory ? ` · ${note.subcategory}` : ''}`
+    : '📝 顺手记';
+  const title = isPassword
+    ? String(note.text || '未命名密码')
+    : (noteTitle(note) || (Array.isArray(note.items) && note.items.length ? '清单' : '未命名顺手记'));
+
+  $('#note-view-meta').innerHTML = `
+    <span>${escapeHtml(catLabel)}</span>
+    <span>${escapeHtml(fmtTime(note.date || Date.now()))}</span>`;
+  $('#note-view-title').textContent = title;
+
+  const sections = [];
+  const body = isPassword ? '' : noteBodyText(note);
+  if (body) {
+    sections.push(`<section class="note-view-section">
+      <div class="note-view-label">正文</div>
+      <div class="note-view-text">${escapeHtml(body)}</div>
+    </section>`);
+  }
+
+  if (note.remindAt) {
+    sections.push(`<section class="note-view-section">
+      <div class="note-view-label">提醒时间</div>
+      <div class="note-view-remind${note.remindDone ? ' done' : ''}">🔔 ${escapeHtml(Core.fmtRemind(note.remindAt))}</div>
+    </section>`);
+  }
+
+  const items = Array.isArray(note.items) ? note.items : [];
+  if (items.length) {
+    const done = items.filter((it) => it.done).length;
+    sections.push(`<section class="note-view-section">
+      <div class="note-view-section-head">
+        <span class="note-view-label">清单项目</span>
+        <span class="note-view-progress">完成 ${done}/${items.length}</span>
+      </div>
+      <div class="note-view-checks">
+        ${items.map((it, i) => `<label class="note-view-check-row${it.done ? ' done' : ''}">
+          <input type="checkbox" data-view-item="${i}"${it.done ? ' checked' : ''}>
+          <span>${escapeHtml(it.text)}</span>
+        </label>`).join('')}
+      </div>
+    </section>`);
+  }
+
+  const remark = noteRemarkText(note);
+  if (remark) {
+    sections.push(`<section class="note-view-section">
+      <div class="note-view-label">备注</div>
+      <div class="note-view-text note-view-remark">${escapeHtml(remark)}</div>
+    </section>`);
+  }
+
+  if (isPassword) {
+    sections.push(`<section class="note-view-section">
+      <div class="note-view-label">实际密码</div>
+      <div class="note-view-password-line">
+        <span id="note-view-password-value">${note.password ? '••••••••' : '还没有填写实际密码'}</span>
+        ${note.password ? '<button type="button" id="note-view-password-toggle">显示</button>' : ''}
+      </div>
+    </section>`);
+  }
+
+  $('#note-view-content').innerHTML = sections.join('');
+  $('#note-view-content').querySelectorAll('[data-view-item]').forEach((box) => {
+    box.addEventListener('change', () => toggleViewedChecklistItem(Number(box.dataset.viewItem), box.checked));
+  });
+  const passwordToggle = $('#note-view-password-toggle');
+  if (passwordToggle) {
+    passwordToggle.addEventListener('click', () => {
+      const value = $('#note-view-password-value');
+      if (!value || !state.viewingNoteData) return;
+      const show = value.textContent === '••••••••';
+      value.textContent = show ? state.viewingNoteData.password : '••••••••';
+      passwordToggle.textContent = show ? '隐藏' : '显示';
+    });
+  }
+}
+
+async function toggleViewedChecklistItem(index, checked) {
+  const old = state.viewingNoteData;
+  if (!old || !Array.isArray(old.items) || !old.items[index]) return;
+  const next = {
+    ...old,
+    items: old.items.map((it, i) => (i === index ? { ...it, done: checked } : { ...it })),
+  };
+  hideUndo();
+  await dbPut('notes', next);
+  state.viewingNoteData = next;
+  renderNoteView(next);
+  await renderDetail();
+  showUndo('清单已更新', async () => {
+    await dbPut('notes', old);
+    state.viewingNoteData = old;
+    if (!$('#note-view-modal').classList.contains('hidden')) renderNoteView(old);
+    await renderDetail();
+  });
+}
+
 function openEditNoteModal(note) {
   state.editingNoteId = note.id;
-  state.editingNoteData = note;
   state.editingNoteCategory = note.category || defaultNoteCategoryName();
   state.editingNoteSubcat = note.subcategory || '';
   state.editDate = dayKey(note.date || Date.now());
@@ -3156,7 +3253,6 @@ function renderNoteEditSubcats() {
 function closeNoteModal() {
   $('#note-modal').classList.add('hidden');
   state.editingNoteId = null;
-  state.editingNoteData = null;
   state.editingNoteCategory = null;
   state.editingNoteSubcat = '';
 }
@@ -5413,36 +5509,29 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
 
     // 绑定顺手记编辑弹窗按钮
     $('#note-edit-add').addEventListener('click', () => {
-  if (!state.ckDraft) state.ckDraft = [];
-  state.ckDraft.push({ text: '', done: false });
-  renderModalChecklist();
-  const inputs = $('#note-edit-items').querySelectorAll('.ck-text');
-  if (inputs[inputs.length - 1]) inputs[inputs.length - 1].focus();
-});
-$('#note-modal-cancel').addEventListener('click', closeNoteModal);
+      if (!state.ckDraft) state.ckDraft = [];
+      state.ckDraft.push({ text: '', done: false });
+      renderModalChecklist();
+      const inputs = $('#note-edit-items').querySelectorAll('.ck-text');
+      if (inputs[inputs.length - 1]) inputs[inputs.length - 1].focus();
+    });
+    $('#note-modal-cancel').addEventListener('click', closeNoteModal);
     $('#note-modal-confirm').addEventListener('click', handleSaveNote);
-    $('#note-modal-copy').addEventListener('click', async () => {
-      const note = state.editingNoteData;
+    $('#note-view-close').addEventListener('click', closeNoteView);
+    $('#note-view-modal').addEventListener('click', (e) => {
+      if (e.target === $('#note-view-modal')) closeNoteView();
+    });
+    $('#note-view-edit').addEventListener('click', () => {
+      const note = state.viewingNoteData;
       if (!note) return;
-      const value = Core.noteCopyText(note);
-      if (!value) {
-        alert('这条记录没有可复制的内容');
-        return;
-      }
-      if (await copyTextValue(value, '内容已复制')) flashCopyButton($('#note-modal-copy'));
+      closeNoteView();
+      if (isPasswordCategory(note.category)) openEditPasswordModal(note);
+      else openEditNoteModal(note);
     });
     $('#edit-note-date-open').addEventListener('click', openEditDateSheet);
     bindSecretToggle('#password-edit-value', '#password-edit-toggle');
     $('#password-modal-cancel').addEventListener('click', closePasswordModal);
     $('#password-modal-confirm').addEventListener('click', handleSavePassword);
-    $('#password-modal-copy').addEventListener('click', async () => {
-      const value = $('#password-edit-value').value;
-      if (!value) {
-        alert('这条密码还没有实际密码');
-        return;
-      }
-      if (await copyPasswordValue(value)) flashCopyButton($('#password-modal-copy'));
-    });
     $('#edit-password-date-open').addEventListener('click', openEditDateSheet);
 
     // 「我的」页：一键清掉折叠记忆

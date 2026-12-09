@@ -1680,6 +1680,13 @@ body.kb-open {
   /* 44px 热区保留，负外边距让第二行仍是一条紧凑的 28px 行动区 */
   margin: -8px 0;
 }
+.note-actions .note-copy {
+  color: var(--brand);
+}
+.note-actions .icon-btn.copied {
+  color: var(--success);
+  background: var(--mint-tint);
+}
 .item-amount {
   font-size: var(--fs-16);
   font-weight: 600;
@@ -2154,13 +2161,135 @@ body.kb-open {
   gap: 10px;
   margin-top: 16px;
 }
-.modal-actions .modal-copy-btn {
-  margin-right: auto;
+.note-view-box {
+  max-width: 400px;
 }
-.modal-copy-btn.copied {
-  border-color: rgba(27, 127, 95, 0.35);
-  background: var(--mint-tint);
-  color: var(--success);
+.note-view-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+.note-view-meta span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-view-meta span:last-child {
+  flex-shrink: 0;
+}
+.note-view-title {
+  margin-top: 8px;
+  color: var(--text);
+  font-size: var(--fs-20);
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.note-view-content {
+  margin-top: 14px;
+}
+.note-view-section + .note-view-section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.note-view-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.note-view-label {
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+.note-view-text {
+  margin-top: 5px;
+  color: var(--text);
+  font-size: var(--fs-16);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note-view-remark {
+  color: var(--text-2);
+  font-size: var(--fs-14);
+}
+.note-view-remind {
+  margin-top: 5px;
+  color: var(--brand);
+  font-size: var(--fs-14);
+}
+.note-view-remind.done {
+  color: var(--text-2);
+}
+.note-view-progress {
+  color: var(--brand);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.note-view-checks {
+  display: grid;
+  gap: 7px;
+  margin-top: 8px;
+}
+.note-view-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--sink-soft);
+  color: var(--text);
+  font-size: var(--fs-14);
+  line-height: 1.55;
+  cursor: pointer;
+}
+.note-view-check-row input {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  margin-top: -1px;
+  accent-color: var(--brand);
+}
+.note-view-check-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.note-view-check-row.done span {
+  color: var(--text-2);
+  text-decoration: line-through;
+}
+.note-view-password-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+.note-view-password-line span {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-16);
+  overflow-wrap: anywhere;
+}
+.note-view-password-line button {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border: 1px solid rgba(226, 202, 194, 0.86);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--brand);
+  font-family: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
 }
 
 /* ===== 分类管理：记账 / 顺手记 两组 ===== */
