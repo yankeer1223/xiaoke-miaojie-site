@@ -612,7 +612,7 @@ const state = {
   ckDraft: null,        // 清单模式里正在编辑的项目列表（保存时才写库）             // 当前卡片长什么样：'expense' | 'income' | 'note' | 'remind'
   recordDate: 0,         // 新记录归属的自然日（0 = 尚未打开卡片）
   editingNoteId: null,         // 当前编辑的顺手记ID
-  viewingNoteData: null,       // 当前正在查看的顺手记快照
+  expandedNoteId: null,        // 明细里当前行内展开的顺手记ID
   editingNoteCategory: null,   // 顺手记编辑弹窗里选中的分类
   editingNoteSubcat: '',       // 顺手记编辑弹窗里选中的二级分类
   editingPasswordId: null,     // 密码编辑弹窗里的记录 ID
@@ -666,7 +666,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v139';
+const BUILD_VERSION = 'v140';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -2694,10 +2694,15 @@ $('#page-detail').addEventListener('click', async (e) => {
       if (await copyPasswordValue(entry.data.password || '')) flashCopied(copy);
       return;
     }
-    openNoteView(entry.data);
+    openEditPasswordModal(entry.data);
     return;
   }
   if (e.target.closest('.del-note')) { await deleteNote(entry.data); return; }
+  if (e.target.closest('[data-inline-note-item]')) return;
+  if (e.target.closest('.note-inline-edit')) {
+    openEditNoteModal(entry.data);
+    return;
+  }
   const copy = e.target.closest('.note-copy');
   if (copy) {
     const value = Core.noteCopyText(entry.data);
@@ -2705,10 +2710,50 @@ $('#page-detail').addEventListener('click', async (e) => {
       alert('这条记录没有可复制的内容');
       return;
     }
-    if (await copyTextValue(value, '内容已复制')) flashCopied(copy);
+    if (await copyTextValue(value, '内容已复制')) flashInlineCopy(copy);
     return;
   }
-  openNoteView(entry.data);
+  if (e.target.closest('.note-inline-panel')) return;
+  toggleExpandedNoteRow(entry.data.id);
+});
+
+function toggleExpandedNoteRow(id) {
+  const next = Number(state.expandedNoteId) === Number(id) ? null : Number(id);
+  state.expandedNoteId = next;
+  document.querySelectorAll('.detail-pane .note-entry.expanded').forEach((row) => {
+    if (row.dataset.id !== String(next)) row.classList.remove('expanded');
+  });
+  if (!next) return;
+  const row = document.querySelector(`.detail-pane .note-entry[data-id="${next}"]`);
+  if (!row) return;
+  row.classList.add('expanded');
+  requestAnimationFrame(() => {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > window.innerHeight - 90) {
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  });
+}
+
+$('#page-detail').addEventListener('change', async (e) => {
+  const box = e.target.closest('[data-inline-note-item]');
+  if (!box) return;
+  const row = box.closest('.note-entry');
+  const entry = row && findEntry(row);
+  if (!entry || !Array.isArray(entry.data.items)) return;
+  const index = Number(box.dataset.inlineNoteItem);
+  const old = entry.data;
+  const next = {
+    ...old,
+    items: old.items.map((it, i) => (i === index ? { ...it, done: box.checked } : { ...it })),
+  };
+  hideUndo();
+  await dbPut('notes', next);
+  await renderDetail();
+  showUndo('清单已更新', async () => {
+    await dbPut('notes', old);
+    await renderDetail();
+  });
 });
 
 // 从一行 DOM 反查它在缓存里的条目（必须 kind + id 一起比）
@@ -2857,6 +2902,50 @@ async function handleSaveRecord() {
   });
 }
 
+function inlineChecklistHtml(items) {
+  const list = (items || []).filter((it) => String(it.text || '').trim());
+  const done = list.filter((it) => it.done).length;
+  const total = list.length;
+  const ratio = total ? done / total : 0;
+  const circumference = 2 * Math.PI * 15;
+  return `<div class="note-inline-checklist">
+    <div class="ck-progress-head note-inline-ck-head" style="--ck-p:${ratio}">
+      <div class="ck-ring">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle class="ck-ring-bg" cx="18" cy="18" r="15"></circle>
+          <circle class="ck-ring-fill" cx="18" cy="18" r="15"
+            stroke-dasharray="${circumference}" stroke-dashoffset="${circumference * (1 - ratio)}"></circle>
+        </svg>
+        <b class="ck-ring-num">${done}/${total}</b>
+      </div>
+      <div class="ck-progress-copy">
+        <div class="ck-progress-title">清单进度</div>
+        <div class="ck-progress-sub">${done === total ? '全部完成' : `还差 ${total - done} 项`}</div>
+      </div>
+    </div>
+    <div class="note-inline-checks">
+      ${items.map((it, i) => `<label class="note-inline-check-row${it.done ? ' done' : ''}">
+        <input type="checkbox" data-inline-note-item="${i}"${it.done ? ' checked' : ''}>
+        <span>${escapeHtml(it.text)}</span>
+      </label>`).join('')}
+    </div>
+  </div>`;
+}
+
+function noteInlineActionsHtml(isChecklist) {
+  const copyLabel = isChecklist ? '复制完整清单' : '复制完整内容';
+  return `<div class="note-inline-actions">
+    <button type="button" class="note-inline-action note-copy" aria-label="${copyLabel}">
+      <span class="note-inline-action-icon">${SVG_COPY}</span>
+      <span class="note-inline-action-label">${copyLabel}</span>
+    </button>
+    <button type="button" class="note-inline-action note-inline-edit">
+      <span class="note-inline-action-icon">${SVG_EDIT}</span>
+      <span>编辑</span>
+    </button>
+  </div>`;
+}
+
 // 一条顺手记（hideCatName = 当前是只看分类，列表里不再重复分类名）
 function noteRow(n, hideCatName) {
   if (isPasswordCategory(n.category)) return passwordRow(n);
@@ -2873,9 +2962,11 @@ function noteRow(n, hideCatName) {
   const checklistMeta = isChecklist ? `完成 ${doneCount}/${n.items.length}` : '';
   const sub = [hideCatName ? '' : catLabel, checklistMeta, noteRemarkText(n),
     hideCatName ? fmtTime(n.date) : hhmm(n.date)].filter(Boolean).join(' · ');
-  const copyLabel = isChecklist ? '复制清单' : '复制正文';
+  const expanded = Number(state.expandedNoteId) === Number(n.id);
   const item = document.createElement('div');
-  item.className = 'list-item note-entry' + (noteBody ? ' has-note-body' : '');
+  item.className = 'list-item note-entry'
+    + (noteBody ? ' has-note-body' : '')
+    + (expanded ? ' expanded' : '');
   item.dataset.id = n.id;
   item.dataset.kind = 'notes';
   item.innerHTML = `
@@ -2888,9 +2979,12 @@ function noteRow(n, hideCatName) {
       <div class="note-meta-line">
         <div class="item-sub note-entry-sub">${remindHtml}${escapeHtml(sub)}</div>
         <div class="note-actions">
-          ${iconBtn('note-copy', copyLabel, SVG_COPY, n.id)}
           ${iconBtn('danger del-note', '删除', SVG_TRASH, n.id)}
         </div>
+      </div>
+      <div class="note-inline-panel">
+        ${isChecklist ? inlineChecklistHtml(n.items) : ''}
+        ${noteInlineActionsHtml(isChecklist)}
       </div>
     </div>`;
   return item;
@@ -2967,6 +3061,25 @@ function flashCopied(button) {
   }, 1100);
 }
 
+function flashInlineCopy(button) {
+  if (!button) return;
+  clearTimeout(button._copiedTimer);
+  const icon = button.querySelector('.note-inline-action-icon');
+  const label = button.querySelector('.note-inline-action-label');
+  if (!icon || !label) return;
+  if (!button.dataset.copyLabel) button.dataset.copyLabel = label.textContent;
+  button.classList.add('copied');
+  icon.innerHTML = SVG_CHECK;
+  label.textContent = '已复制';
+  button.setAttribute('aria-label', '已复制');
+  button._copiedTimer = setTimeout(() => {
+    button.classList.remove('copied');
+    icon.innerHTML = SVG_COPY;
+    label.textContent = button.dataset.copyLabel;
+    button.setAttribute('aria-label', button.dataset.copyLabel);
+  }, 1100);
+}
+
 
 /* ---------- 顺手记编辑（改文字 / 分类 / 备注） ---------- */
 // 删除一条顺手记（ask=false 用于左滑删除）
@@ -2978,119 +3091,6 @@ async function deleteNote(note, ask = true) {
   await renderDetail();
   showUndo('已删除顺手记', async () => {
     await dbAdd('notes', { ...fresh }); // 连 id 一起还原
-    await renderDetail();
-  });
-}
-
-function closeNoteView() {
-  $('#note-view-modal').classList.add('hidden');
-  state.viewingNoteData = null;
-}
-
-function openNoteView(note) {
-  renderNoteView(note);
-  $('#note-view-modal').classList.remove('hidden');
-}
-
-function renderNoteView(note) {
-  state.viewingNoteData = note;
-  const isPassword = isPasswordCategory(note.category);
-  const cat = topCatsOfType('note').find((c) => c.name === note.category) || null;
-  const catLabel = cat
-    ? `${cat.icon} ${cat.name}${note.subcategory ? ` · ${note.subcategory}` : ''}`
-    : '📝 顺手记';
-  const title = isPassword
-    ? String(note.text || '未命名密码')
-    : (noteTitle(note) || (Array.isArray(note.items) && note.items.length ? '清单' : '未命名顺手记'));
-
-  $('#note-view-meta').innerHTML = `
-    <span>${escapeHtml(catLabel)}</span>
-    <span>${escapeHtml(fmtTime(note.date || Date.now()))}</span>`;
-  $('#note-view-title').textContent = title;
-
-  const sections = [];
-  const body = isPassword ? '' : noteBodyText(note);
-  if (body) {
-    sections.push(`<section class="note-view-section">
-      <div class="note-view-label">正文</div>
-      <div class="note-view-text">${escapeHtml(body)}</div>
-    </section>`);
-  }
-
-  if (note.remindAt) {
-    sections.push(`<section class="note-view-section">
-      <div class="note-view-label">提醒时间</div>
-      <div class="note-view-remind${note.remindDone ? ' done' : ''}">🔔 ${escapeHtml(Core.fmtRemind(note.remindAt))}</div>
-    </section>`);
-  }
-
-  const items = Array.isArray(note.items) ? note.items : [];
-  if (items.length) {
-    const done = items.filter((it) => it.done).length;
-    sections.push(`<section class="note-view-section">
-      <div class="note-view-section-head">
-        <span class="note-view-label">清单项目</span>
-        <span class="note-view-progress">完成 ${done}/${items.length}</span>
-      </div>
-      <div class="note-view-checks">
-        ${items.map((it, i) => `<label class="note-view-check-row${it.done ? ' done' : ''}">
-          <input type="checkbox" data-view-item="${i}"${it.done ? ' checked' : ''}>
-          <span>${escapeHtml(it.text)}</span>
-        </label>`).join('')}
-      </div>
-    </section>`);
-  }
-
-  const remark = noteRemarkText(note);
-  if (remark) {
-    sections.push(`<section class="note-view-section">
-      <div class="note-view-label">备注</div>
-      <div class="note-view-text note-view-remark">${escapeHtml(remark)}</div>
-    </section>`);
-  }
-
-  if (isPassword) {
-    sections.push(`<section class="note-view-section">
-      <div class="note-view-label">实际密码</div>
-      <div class="note-view-password-line">
-        <span id="note-view-password-value">${note.password ? '••••••••' : '还没有填写实际密码'}</span>
-        ${note.password ? '<button type="button" id="note-view-password-toggle">显示</button>' : ''}
-      </div>
-    </section>`);
-  }
-
-  $('#note-view-content').innerHTML = sections.join('');
-  $('#note-view-content').querySelectorAll('[data-view-item]').forEach((box) => {
-    box.addEventListener('change', () => toggleViewedChecklistItem(Number(box.dataset.viewItem), box.checked));
-  });
-  const passwordToggle = $('#note-view-password-toggle');
-  if (passwordToggle) {
-    passwordToggle.addEventListener('click', () => {
-      const value = $('#note-view-password-value');
-      if (!value || !state.viewingNoteData) return;
-      const show = value.textContent === '••••••••';
-      value.textContent = show ? state.viewingNoteData.password : '••••••••';
-      passwordToggle.textContent = show ? '隐藏' : '显示';
-    });
-  }
-}
-
-async function toggleViewedChecklistItem(index, checked) {
-  const old = state.viewingNoteData;
-  if (!old || !Array.isArray(old.items) || !old.items[index]) return;
-  const next = {
-    ...old,
-    items: old.items.map((it, i) => (i === index ? { ...it, done: checked } : { ...it })),
-  };
-  hideUndo();
-  await dbPut('notes', next);
-  state.viewingNoteData = next;
-  renderNoteView(next);
-  await renderDetail();
-  showUndo('清单已更新', async () => {
-    await dbPut('notes', old);
-    state.viewingNoteData = old;
-    if (!$('#note-view-modal').classList.contains('hidden')) renderNoteView(old);
     await renderDetail();
   });
 }
@@ -5517,17 +5517,6 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     });
     $('#note-modal-cancel').addEventListener('click', closeNoteModal);
     $('#note-modal-confirm').addEventListener('click', handleSaveNote);
-    $('#note-view-close').addEventListener('click', closeNoteView);
-    $('#note-view-modal').addEventListener('click', (e) => {
-      if (e.target === $('#note-view-modal')) closeNoteView();
-    });
-    $('#note-view-edit').addEventListener('click', () => {
-      const note = state.viewingNoteData;
-      if (!note) return;
-      closeNoteView();
-      if (isPasswordCategory(note.category)) openEditPasswordModal(note);
-      else openEditNoteModal(note);
-    });
     $('#edit-note-date-open').addEventListener('click', openEditDateSheet);
     bindSecretToggle('#password-edit-value', '#password-edit-toggle');
     $('#password-modal-cancel').addEventListener('click', closePasswordModal);

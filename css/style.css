@@ -1680,12 +1680,118 @@ body.kb-open {
   /* 44px 热区保留，负外边距让第二行仍是一条紧凑的 28px 行动区 */
   margin: -8px 0;
 }
-.note-actions .note-copy {
+.list-item.note-entry.expanded {
+  height: auto;
+  max-height: none;
+  align-items: flex-start;
+}
+.list-item.note-entry.expanded .item-icon {
+  margin-top: 1px;
+}
+.list-item.note-entry.expanded .item-main {
+  justify-content: flex-start;
+  overflow: visible;
+}
+.note-inline-panel {
+  display: none;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.list-item.note-entry.expanded .note-inline-panel {
+  display: block;
+}
+.note-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+}
+.note-inline-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 5px 11px 5px 6px;
+  border: 1px solid rgba(226, 202, 194, 0.86);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+}
+.note-inline-action:active {
+  background: var(--sink-soft);
+}
+.note-inline-action-icon {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: var(--brand-tint);
   color: var(--brand);
 }
-.note-actions .icon-btn.copied {
+.note-inline-action-icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.note-inline-action.copied {
   color: var(--success);
+  border-color: rgba(27, 127, 95, 0.35);
+}
+.note-inline-action.copied .note-inline-action-icon {
   background: var(--mint-tint);
+  color: var(--success);
+}
+.note-inline-ck-head {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+}
+.note-inline-ck-head .ck-ring,
+.note-inline-ck-head .ck-ring svg {
+  width: 38px;
+  height: 38px;
+}
+.note-inline-checks {
+  display: grid;
+  gap: 6px;
+}
+.note-inline-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-height: 38px;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  background: var(--sink-soft);
+  color: var(--text);
+  font-size: var(--fs-14);
+  line-height: 1.5;
+  cursor: pointer;
+}
+.note-inline-check-row input {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  margin-top: -1px;
+  accent-color: var(--brand);
+}
+.note-inline-check-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.note-inline-check-row.done span {
+  color: var(--text-2);
+  text-decoration: line-through;
 }
 .item-amount {
   font-size: var(--fs-16);
@@ -1752,6 +1858,8 @@ body.kb-open {
   margin-left: 2px;
 }
 .password-icon-btn {
+  position: relative;
+  isolation: isolate;
   width: 44px;
   min-width: 44px;
   height: 44px;
@@ -1769,6 +1877,8 @@ body.kb-open {
   transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
 }
 .password-icon-btn svg {
+  position: relative;
+  z-index: 1;
   width: 18px;
   height: 18px;
   fill: none;
@@ -1783,6 +1893,14 @@ body.kb-open {
 }
 .password-icon-btn.copied {
   color: var(--success);
+  background: transparent;
+}
+.password-icon-btn.copied::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  z-index: 0;
+  border-radius: 9px;
   background: var(--mint-tint);
 }
 .mini-btn {
@@ -2046,6 +2164,8 @@ body.kb-open {
    换成图标按钮：功能一模一样，class 也沿用（edit-rec / del-rec 这些没变）。 */
 .icon-btn {
   /* 44×44 是触控下限；用透明底 + 按下时给自己一点底色，不再画一圈边 */
+  position: relative;
+  isolation: isolate;
   width: 44px;
   height: 44px;
   display: inline-flex;
@@ -2062,6 +2182,8 @@ body.kb-open {
   transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
 }
 .icon-btn svg {
+  position: relative;
+  z-index: 1;
   width: 18px;
   height: 18px;
   fill: none;
@@ -2076,6 +2198,18 @@ body.kb-open {
 }
 .icon-btn.danger {
   color: var(--danger);
+}
+.icon-btn.copied {
+  color: var(--success);
+  background: transparent;
+}
+.icon-btn.copied::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  z-index: 0;
+  border-radius: 9px;
+  background: var(--mint-tint);
 }
 
 /* ===== 撤销提示条 ===== */
@@ -2161,137 +2295,6 @@ body.kb-open {
   gap: 10px;
   margin-top: 16px;
 }
-.note-view-box {
-  max-width: 400px;
-}
-.note-view-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--text-2);
-  font-size: var(--fs-12);
-}
-.note-view-meta span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.note-view-meta span:last-child {
-  flex-shrink: 0;
-}
-.note-view-title {
-  margin-top: 8px;
-  color: var(--text);
-  font-size: var(--fs-20);
-  font-weight: 600;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-.note-view-content {
-  margin-top: 14px;
-}
-.note-view-section + .note-view-section {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
-.note-view-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.note-view-label {
-  color: var(--text-2);
-  font-size: var(--fs-12);
-}
-.note-view-text {
-  margin-top: 5px;
-  color: var(--text);
-  font-size: var(--fs-16);
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.note-view-remark {
-  color: var(--text-2);
-  font-size: var(--fs-14);
-}
-.note-view-remind {
-  margin-top: 5px;
-  color: var(--brand);
-  font-size: var(--fs-14);
-}
-.note-view-remind.done {
-  color: var(--text-2);
-}
-.note-view-progress {
-  color: var(--brand);
-  font-size: var(--fs-11);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.note-view-checks {
-  display: grid;
-  gap: 7px;
-  margin-top: 8px;
-}
-.note-view-check-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-height: 40px;
-  padding: 8px 10px;
-  border-radius: var(--r-sm);
-  background: var(--sink-soft);
-  color: var(--text);
-  font-size: var(--fs-14);
-  line-height: 1.55;
-  cursor: pointer;
-}
-.note-view-check-row input {
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  margin-top: -1px;
-  accent-color: var(--brand);
-}
-.note-view-check-row span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.note-view-check-row.done span {
-  color: var(--text-2);
-  text-decoration: line-through;
-}
-.note-view-password-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 6px;
-}
-.note-view-password-line span {
-  flex: 1;
-  min-width: 0;
-  color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: var(--fs-16);
-  overflow-wrap: anywhere;
-}
-.note-view-password-line button {
-  flex-shrink: 0;
-  padding: 6px 12px;
-  border: 1px solid rgba(226, 202, 194, 0.86);
-  border-radius: var(--r-pill);
-  background: var(--card);
-  color: var(--brand);
-  font-family: inherit;
-  font-size: var(--fs-12);
-  cursor: pointer;
-}
-
 /* ===== 分类管理：记账 / 顺手记 两组 ===== */
 .cat-group {
   margin-bottom: 18px;

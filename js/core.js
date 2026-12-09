@@ -45,7 +45,7 @@
     return Number(n).toFixed(2).replace(/\.00$/, '');
   }
 
-  // 顺手记行内复制：正文优先，没有正文才回退标题；清单复制项目状态，不带备注等辅助信息
+  // 顺手记行内复制：完整内容按 标题 → 正文 / 清单项目 → 备注 拼接，跳过空项
   function noteCopyText(note) {
     const n = note || {};
     const items = Array.isArray(n.items)
@@ -59,8 +59,11 @@
     let body = explicitTitle ? String(n.text || '').trim() : '';
     if (body === '清单' && items.length) body = '';
     if (body === '提醒' && n.category === '提醒') body = '';
+    const remark = n.remark != null
+      ? String(n.remark || '').trim()
+      : (Array.isArray(n.tags) ? n.tags.map(String).filter(Boolean).join('、') : '');
     const checklist = items.map((it) => `${it.done ? '☑' : '☐'} ${it.text}`).join('\n');
-    return checklist || body || title;
+    return [title, body, checklist, remark].filter(Boolean).join('\n');
   }
 
   /* ---------- 日期与范围 ---------- */
