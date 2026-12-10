@@ -699,7 +699,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v149';
+const BUILD_VERSION = 'v150';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -5526,11 +5526,8 @@ function registerServiceWorker() {
       + '想装到手机上，用本地服务器打开：python3 -m http.server 8080');
     return;
   }
-  // 新 SW 接管后刷新一次；首次安装时还没有 controller，不刷新
-  const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController) location.reload();
-  });
+  // 不监听 controllerchange 后强制刷新：旧的页面资源本身是网络优先，
+  // 新 SW 接管时再 reload 会让同一次冷启动重复播放开屏。
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
     // 每次回到前台都主动检查一次 sw.js 有没有更新
     document.addEventListener('visibilitychange', () => {
