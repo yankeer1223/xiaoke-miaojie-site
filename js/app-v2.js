@@ -575,7 +575,7 @@ function dbSeedNoteKeywords() {
  *  2. 没手动点过 → 跟着"最近一条记录"走：刚记完一笔账，切到明细就是「记账」；
  *     刚记完一条顺手记，切过去就是「顺手记」。这就是默认值的来源。
  */
-const DETAIL_TYPES = ['expense', 'income', 'notes'];
+const DETAIL_TYPES = ['all', 'expense', 'income', 'notes'];
 
 function isManualDetailType() {
   return DETAIL_TYPES.indexOf(prefs.getValue('detail-type', '')) >= 0;
@@ -588,9 +588,10 @@ function initialDetailType() {
 }
 
 const DETAIL_FILTER_DEFAULTS = {
-  expense: { range: 'thisMonth', day: 0, endDay: 0, category: '' },
-  income: { range: 'thisMonth', day: 0, endDay: 0, category: '' },
-  notes: { range: 'all', day: 0, endDay: 0, category: '' },
+  all: { range: 'all', day: 0, endDay: 0, category: '', categoryGroup: [] },
+  expense: { range: 'thisMonth', day: 0, endDay: 0, category: '', categoryGroup: [] },
+  income: { range: 'thisMonth', day: 0, endDay: 0, category: '', categoryGroup: [] },
+  notes: { range: 'all', day: 0, endDay: 0, category: '', categoryGroup: [] },
 };
 const initialDetailTypeValue = initialDetailType();
 const initialDetailFilter = DETAIL_FILTER_DEFAULTS[initialDetailTypeValue];
@@ -626,6 +627,7 @@ const state = {
   detailType: initialDetailTypeValue,
   detailTypeManual: isManualDetailType(), // 用户是否手动点过类型按钮
   detailFilters: {
+    all: { ...DETAIL_FILTER_DEFAULTS.all },
     expense: { ...DETAIL_FILTER_DEFAULTS.expense },
     income: { ...DETAIL_FILTER_DEFAULTS.income },
     notes: { ...DETAIL_FILTER_DEFAULTS.notes },
@@ -634,6 +636,7 @@ const state = {
   detailDay: initialDetailFilter.day,
   detailEndDay: initialDetailFilter.endDay,
   detailCategory: initialDetailFilter.category,
+  detailCategoryGroup: [...initialDetailFilter.categoryGroup],
   detailSearch: '', // 当前明细类型 / 分类内的本地搜索
   searchMode: false,
   searchType: 'all',
@@ -658,6 +661,7 @@ function storeActiveDetailFilter() {
     day: state.detailDay,
     endDay: state.detailEndDay,
     category: state.detailCategory || '',
+    categoryGroup: [...(state.detailCategoryGroup || [])],
   };
 }
 
@@ -667,6 +671,7 @@ function loadStoredDetailFilter(type) {
   state.detailDay = filter.day || 0;
   state.detailEndDay = filter.endDay || 0;
   state.detailCategory = filter.category || '';
+  state.detailCategoryGroup = [...(filter.categoryGroup || [])];
   state.detailSearch = '';
 }
 
@@ -694,7 +699,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v145';
+const BUILD_VERSION = 'v146';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1632,6 +1637,7 @@ function openPasswordBook(categoryName = '') {
   state.detailDay = 0;
   state.detailEndDay = 0;
   state.detailCategory = targetCategory;
+  state.detailCategoryGroup = [];
   state.detailSearch = '';
   prefs.setValue('detail-type', 'notes');
   storeActiveDetailFilter();
@@ -2288,7 +2294,7 @@ function reactCompanion() {
 
 function ensureDetailPanes() {
   const track = $('#detail-carousel-track');
-  if (!track || track.children.length === 3) return;
+  if (!track || track.children.length === DETAIL_TYPE_ORDER.length) return;
   track.innerHTML = '';
   DETAIL_TYPE_ORDER.forEach((type) => {
     const pane = document.createElement('section');
@@ -2408,18 +2414,41 @@ function moveDetailCarousel(dx, dragState) {
 }
 
 function detailCategoryFor(type) {
+  if (state.detailCategoryGroup && state.detailCategoryGroup.length) return state.detailCategory || '其他';
   return state.detailCategory && detailCatsForType(type).some((c) => c.name === state.detailCategory)
     ? state.detailCategory
     : '';
 }
 
-function detailEntriesFor(type, bills, notes, range, category, searchText) {
+function detailEntriesFor(type, bills, notes, range, category, searchText, categoryGroup = []) {
+  if (type === 'all') {
+    const baseRaw = [
+      ...bills.map((item) => ({
+        kind: 'bills',
+        detailType: item.kind === 'income' ? 'income' : 'expense',
+        data: item,
+      })),
+      ...notes.map((item) => ({ kind: 'notes', detailType: 'notes', data: item })),
+    ].filter((entry) => inDetailTime(entry.data.date));
+    const baseSorted = baseRaw.sort((a, b) => (b.data.date || 0) - (a.data.date || 0));
+    const needle = String(searchText || '').trim().toLocaleLowerCase();
+    const sorted = needle
+      ? baseSorted.filter((entry) => matchesDetailSearch(entry.data, entry.detailType, needle))
+      : baseSorted;
+    return {
+      entries: sorted,
+      baseCount: baseSorted.length,
+      searchText: String(searchText || '').trim(),
+    };
+  }
   const isNote = type === 'notes';
   const kind = isNote ? 'notes' : 'bills';
   const wanted = type === 'income' ? 'income' : 'expense';
   const baseRaw = (isNote ? notes : bills).filter((x) => inDetailTime(x.date)
     && (isNote || (x.kind === 'income' ? 'income' : 'expense') === wanted)
-    && (!category || (x.category || '') === category));
+    && (categoryGroup.length
+      ? categoryGroup.indexOf(x.category || '') >= 0
+      : (!category || (x.category || '') === category)));
   const baseSorted = sortByMode(baseRaw, 'time', isNote ? 'note' : 'expense', (x) => x.category);
   const needle = String(searchText || '').trim().toLocaleLowerCase();
   const sorted = needle
@@ -2488,8 +2517,11 @@ async function renderDetail() {
   ensureDetailPanes();
   syncDetailSearchBar(state.detailType);
 
-  if (state.detailCategory && !detailCatsForType(state.detailType).some((c) => c.name === state.detailCategory)) {
+  if (!(state.detailCategoryGroup && state.detailCategoryGroup.length)
+      && state.detailCategory
+      && !detailCatsForType(state.detailType).some((c) => c.name === state.detailCategory)) {
     state.detailCategory = '';
+    state.detailCategoryGroup = [];
     state.detailSearch = '';
     storeActiveDetailFilter();
   }
@@ -2517,7 +2549,8 @@ function renderAllDetailPanes({ sync = true } = {}) {
   const range = state.detailRange;
   DETAIL_TYPE_ORDER.forEach((type) => {
     const category = detailCategoryFor(type);
-    const data = detailEntriesFor(type, bills, notes, range, category, '');
+    const categoryGroup = type === state.detailType ? (state.detailCategoryGroup || []) : [];
+    const data = detailEntriesFor(type, bills, notes, range, category, '', categoryGroup);
     detailCacheByType[type] = data.entries;
     renderDetailPane(type, data, range, category);
   });
@@ -2677,6 +2710,10 @@ function renderDetailEmpty(empty, type, range, category) {
 
   if (category) {
     text = `${scope ? '这个范围里' : ''}没有「${category}」的记录。\n\n点上方「筛选」可以换分类，或者看全部分类。`;
+  } else if (type === 'all') {
+    text = scope
+      ? '这个范围里还没有任何记录'
+      : '还没有任何明细。\n\n回「记录」页，记一笔支出、收入或顺手记后，这里会按日期汇总展示。';
   } else if (type === 'income') {
     text = scope ? '这个范围里还没有收入' : '还没有收入。\n\n回「记录」页，点下面那一行收入分类（工资 / 红包 / 其他收入）就能记。';
   } else if (type === 'expense') {
@@ -2772,6 +2809,26 @@ function billsMetaOf(entries) {
 
 // 一组（同一天）：日期 + 当日汇总；记账和顺手记混在一起
 function dayGroupBlock(entries) {
+  const entryTypes = new Set(entries.map((e) => (
+    e.detailType || (e.kind === 'notes' ? 'notes' : (e.data.kind === 'income' ? 'income' : 'expense'))
+  )));
+  if (entryTypes.size > 1) {
+    const expenseCount = entries.filter((e) => e.detailType === 'expense'
+      || (e.kind === 'bills' && e.data.kind !== 'income')).length;
+    const incomeCount = entries.filter((e) => e.detailType === 'income'
+      || (e.kind === 'bills' && e.data.kind === 'income')).length;
+    const noteCount = entries.filter((e) => e.kind === 'notes').length;
+    const pieces = [];
+    if (expenseCount) pieces.push(`${expenseCount} 笔支出`);
+    if (incomeCount) pieces.push(`${incomeCount} 笔收入`);
+    if (noteCount) pieces.push(`${noteCount} 条顺手记`);
+    return groupBlock(
+      `detail|all|time|${dayKey(entries[0].data.date)}`,
+      `<span class="cat-group-name">${escapeHtml(fmtDayLabel(entries[0].data.date))}</span>
+       <span class="cat-group-meta">${pieces.join(' · ')}</span>`,
+      entries.map((e) => entryRow(e, false, e.detailType || ''))
+    );
+  }
   const bills = entries.filter((e) => e.kind === 'bills');
   const notes = entries.filter((e) => e.kind === 'notes');
   const pieces = [];
@@ -4172,7 +4229,7 @@ function changeStatsRange(nextRange, { animate = false, direction = 1, swipeDist
 const LOCAL_DAY_MS = 86400000;
 
 // 类型分段：支出 / 收入 / 顺手记
-const DETAIL_TYPE_ORDER = ['expense', 'income', 'notes'];
+const DETAIL_TYPE_ORDER = ['all', 'expense', 'income', 'notes'];
 let detailTypeAnimating = false;
 
 $('#type-switch').addEventListener('click', (e) => {
@@ -4231,8 +4288,11 @@ async function applyDetailType(nextType, { animate = false, resetScroll = true }
   state.detailTypeManual = true; // 手动选过就以他为准，别再被"最近一条记录"带跑
   prefs.setValue('detail-type', nextType);
   // 换类型后，原来选的分类可能不属于这一组（比如餐饮 → 收入），自动回到「全部分类」
-  if (state.detailCategory && !detailCatsForType().some((c) => c.name === state.detailCategory)) {
+  if (!(state.detailCategoryGroup && state.detailCategoryGroup.length)
+      && state.detailCategory
+      && !detailCatsForType().some((c) => c.name === state.detailCategory)) {
     state.detailCategory = '';
+    state.detailCategoryGroup = [];
     state.detailSearch = '';
   }
   storeActiveDetailFilter();
@@ -4270,6 +4330,7 @@ function changeDetailType(nextType, {
 
 // 当前类型对应的分类（支出 / 收入 / 顺手记）
 function detailCatsForType(type = state.detailType) {
+  if (type === 'all') return [];
   return type === 'notes' ? topCatsOfType('note') : topCatsOfKind(type);
 }
 
@@ -4349,7 +4410,9 @@ function syncFilterSheet() {
   const catSec = $('#filter-cat-sec');
   const box = $('#filter-cat-chips');
   if (!box) return;
-  const showCategories = !state.searchMode || state.searchType !== 'all';
+  const showCategories = state.searchMode
+    ? state.searchType !== 'all'
+    : state.detailType !== 'all';
   if (catSec) catSec.classList.toggle('hidden', !showCategories);
   box.innerHTML = '';
   if (!showCategories) return;
@@ -4379,6 +4442,7 @@ function setDetailFilter(patch) {
   if (patch.category !== undefined) {
     if (patch.category !== state.detailCategory) state.detailSearch = '';
     state.detailCategory = patch.category;
+    state.detailCategoryGroup = [];
   }
   if (state.detailRange !== 'day') {
     state.detailDay = 0;
@@ -5116,6 +5180,7 @@ function renderStatCats(pane, list, type) {
       amount: rest.reduce((s, c) => s + c.amount, 0),
       ratio: rest.reduce((s, c) => s + c.ratio, 0),
       isOther: true,
+      members: rest.map((c) => c.name),
     }]);
   }
 
@@ -5157,9 +5222,8 @@ function renderStatCats(pane, list, type) {
       <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
       <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
       <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
-    // 点图例跳到明细，并真正筛出这一分类（时间范围沿用统计页当前选的范围）
-    if (!c.isOther) {
-      row.addEventListener('click', () => {
+    // 点图例跳到明细，并真正筛出这一分类或“其他”聚合里的成员分类
+    row.addEventListener('click', () => {
         storeActiveDetailFilter();
         state.detailType = isIncome ? 'income' : 'expense';
         state.detailTypeManual = true;
@@ -5176,13 +5240,19 @@ function renderStatCats(pane, list, type) {
           state.detailDay = 0;
         }
         state.detailCategory = c.name;
+        state.detailCategoryGroup = c.isOther ? [...(c.members || [])] : [];
+        state.detailSearch = '';
+        state.expandedNoteId = null;
         storeActiveDetailFilter();
         syncTypeButtons();
         syncDetailFilterLabel();
         syncFilterSheet();
         switchTab('page-detail');
+        requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        }));
       });
-    }
     legend.appendChild(row);
   });
   box.appendChild(wrap);
