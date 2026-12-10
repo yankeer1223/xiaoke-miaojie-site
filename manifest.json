@@ -1,6 +1,6 @@
 {
   "name": "小可秒记",
-  "short_name": "秒记",
+  "short_name": "小可秒记",
   "description": "完全由你说了算的快速记录应用：有金额→记账，无金额→顺手记",
   "start_url": "./index.html",
   "scope": "./",
@@ -10,19 +10,19 @@
   "lang": "zh-CN",
   "icons": [
     {
-      "src": "./icons/icon-192.png?v=151",
+      "src": "./icons/icon-192.png?v=152",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icons/icon-512.png?v=151",
+      "src": "./icons/icon-512.png?v=152",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icons/icon-512-maskable.png?v=151",
+      "src": "./icons/icon-512-maskable.png?v=152",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
