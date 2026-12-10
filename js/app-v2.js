@@ -644,8 +644,8 @@ const state = {
   searchDay: 0,
   searchEndDay: 0,
   searchCategory: '',
-  // 统计页范围：本次会话第一次进入默认「今日」，之后离开再回来沿用上次范围
-  statsRange: 'today',
+  // 统计页范围：本次会话第一次进入默认「本月」，之后离开再回来沿用上次范围
+  statsRange: 'thisMonth',
   statsDay: 0, // statsRange='day' 时选中的本地当天 0 点
   statsEndDay: 0,
   statsCatType: prefs.getValue('stats-cat-type', 'expense') === 'income' ? 'income' : 'expense',
@@ -699,7 +699,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v148';
+const BUILD_VERSION = 'v149';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
