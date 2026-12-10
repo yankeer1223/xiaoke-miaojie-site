@@ -1271,12 +1271,8 @@ body.kb-open {
   flex-direction: column;
   gap: 8px;
 }
-#page-detail.global-searching .filter-bar,
 #page-detail.global-searching .detail-carousel-viewport {
   display: none;
-}
-#page-detail.global-searching .cat-group-head {
-  top: var(--detail-search-h);
 }
 
 /* 具体分类用紧凑列表，搜索后能在一屏看到更多记录 */
@@ -1402,6 +1398,27 @@ body.kb-open {
   overflow-x: auto;
   scrollbar-width: none;
   box-shadow: inset 0 1px 2px rgba(92, 59, 49, 0.04);
+}
+.search-result-tab {
+  display: none;
+}
+#page-detail.global-searching .search-result-tab {
+  display: block;
+}
+#page-detail.global-searching .type-switch {
+  flex: 1;
+  overflow: hidden;
+}
+#page-detail.global-searching .type-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 3px;
+  text-align: center;
+  font-size: var(--fs-11);
+}
+#page-detail.global-searching .filter-btn {
+  max-width: 36%;
+  padding: 8px 8px;
 }
 .type-switch::-webkit-scrollbar {
   display: none;

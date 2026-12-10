@@ -635,6 +635,12 @@ const state = {
   detailEndDay: initialDetailFilter.endDay,
   detailCategory: initialDetailFilter.category,
   detailSearch: '', // 当前明细类型 / 分类内的本地搜索
+  searchMode: false,
+  searchType: 'all',
+  searchRange: 'all',
+  searchDay: 0,
+  searchEndDay: 0,
+  searchCategory: '',
   // 统计页范围：本次会话第一次进入默认「今日」，之后离开再回来沿用上次范围
   statsRange: 'today',
   statsDay: 0, // statsRange='day' 时选中的本地当天 0 点
@@ -688,7 +694,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v144';
+const BUILD_VERSION = 'v145';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -2311,7 +2317,9 @@ const DETAIL_CAROUSEL_GAP = 12;
 
 function setSwitchIndicator(box, indexFloat, animate) {
   const indicator = box && box.querySelector('.switch-indicator');
-  const buttons = box ? [...box.querySelectorAll('button')] : [];
+  const buttons = box
+    ? [...box.querySelectorAll('button')].filter((button) => getComputedStyle(button).display !== 'none')
+    : [];
   if (!indicator || buttons.length < 2) return;
   const index = Math.max(0, Math.min(buttons.length - 1, indexFloat));
   const leftIndex = Math.floor(index);
@@ -2470,9 +2478,14 @@ async function renderDetail() {
   const verEl = $('#mine-version');
   if (verEl) verEl.textContent = BUILD_VERSION;
 
-  if (!state.detailTypeManual) state.detailType = latestEntryType(bills, notes);
+  if (!state.detailTypeManual) {
+    const latestType = latestEntryType(bills, notes);
+    if (latestType !== state.detailType) {
+      state.detailType = latestType;
+      loadStoredDetailFilter(latestType);
+    }
+  }
   ensureDetailPanes();
-  syncTypeButtons();
   syncDetailSearchBar(state.detailType);
 
   if (state.detailCategory && !detailCatsForType(state.detailType).some((c) => c.name === state.detailCategory)) {
@@ -2482,6 +2495,17 @@ async function renderDetail() {
   }
 
   const searching = !!String(state.detailSearch || '').trim();
+  if (searching && !state.searchMode) {
+    state.searchType = 'all';
+    state.searchRange = 'all';
+    state.searchDay = 0;
+    state.searchEndDay = 0;
+    state.searchCategory = '';
+  }
+  state.searchMode = searching;
+  syncTypeButtons();
+  syncDetailFilterLabel();
+  syncFilterSheet();
   $('#page-detail').classList.toggle('global-searching', searching);
   $('#detail-global-results').classList.toggle('hidden', !searching);
   if (searching) renderGlobalSearchResults(state.detailSearch);
@@ -2509,14 +2533,29 @@ function renderAllDetailPanes({ sync = true } = {}) {
 function renderGlobalSearchResults(query) {
   const needle = String(query || '').trim().toLocaleLowerCase();
   const { bills, notes } = detailDataCache;
-  const entries = [
+  const matching = [
     ...bills.map((item) => ({
       kind: 'bills',
       detailType: item.kind === 'income' ? 'income' : 'expense',
       data: item,
     })),
     ...notes.map((item) => ({ kind: 'notes', detailType: 'notes', data: item })),
-  ].filter((entry) => matchesDetailSearch(entry.data, entry.detailType, needle))
+  ].filter((entry) => matchesDetailSearch(entry.data, entry.detailType, needle));
+  const timeFiltered = matching.filter((entry) => inSearchTime(entry.data.date));
+  const counts = {
+    all: timeFiltered.length,
+    expense: timeFiltered.filter((entry) => entry.detailType === 'expense').length,
+    income: timeFiltered.filter((entry) => entry.detailType === 'income').length,
+    notes: timeFiltered.filter((entry) => entry.detailType === 'notes').length,
+  };
+  syncSearchTypeCounts(counts);
+  syncSearchTypeIndicator(false);
+  const entries = timeFiltered
+    .filter((entry) => state.searchType === 'all' || entry.detailType === state.searchType)
+    .filter((entry) => {
+      if (!state.searchCategory || state.searchType === 'all') return true;
+      return (entry.data.category || '') === state.searchCategory;
+    })
     .sort((a, b) => (b.data.date || 0) - (a.data.date || 0));
 
   const list = $('#detail-global-list');
@@ -2528,6 +2567,22 @@ function renderGlobalSearchResults(query) {
   }
   groupBy(entries, (entry) => dayKey(entry.data.date)).forEach((items) => {
     list.appendChild(globalDayGroupBlock(items));
+  });
+}
+
+function inSearchTime(ts) {
+  if (state.searchRange === 'day') {
+    const value = dayKey(ts);
+    return value >= state.searchDay && value <= (state.searchEndDay || state.searchDay);
+  }
+  return inRange(ts, state.searchRange);
+}
+
+function syncSearchTypeCounts(counts) {
+  const labels = { all: '全部', expense: '支出', income: '收入', notes: '顺手记' };
+  document.querySelectorAll('#type-switch .type-btn').forEach((button) => {
+    const type = button.dataset.type;
+    button.textContent = state.searchMode ? `${labels[type]} ${counts[type] || 0}` : labels[type];
   });
 }
 
@@ -4123,6 +4178,10 @@ let detailTypeAnimating = false;
 $('#type-switch').addEventListener('click', (e) => {
   const btn = e.target.closest('.type-btn');
   if (!btn) return;
+  if (state.searchMode) {
+    setSearchType(btn.dataset.type);
+    return;
+  }
   const fromIdx = DETAIL_TYPE_ORDER.indexOf(state.detailType);
   const toIdx = DETAIL_TYPE_ORDER.indexOf(btn.dataset.type);
   changeDetailType(btn.dataset.type, {
@@ -4132,8 +4191,35 @@ $('#type-switch').addEventListener('click', (e) => {
 });
 
 function syncTypeButtons() {
+  const active = state.searchMode ? state.searchType : state.detailType;
+  const labels = { all: '全部', expense: '支出', income: '收入', notes: '顺手记' };
   document.querySelectorAll('#type-switch .type-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.type === state.detailType);
+    b.classList.toggle('active', b.dataset.type === active);
+    if (!state.searchMode) b.textContent = labels[b.dataset.type];
+  });
+}
+
+function setSearchType(type) {
+  if (['all', 'expense', 'income', 'notes'].indexOf(type) < 0) return;
+  state.searchType = type;
+  if (type === 'all') state.searchCategory = '';
+  else if (state.searchCategory && !detailCatsForType(type).some((c) => c.name === state.searchCategory)) {
+    state.searchCategory = '';
+  }
+  syncTypeButtons();
+  syncDetailFilterLabel();
+  syncFilterSheet();
+  renderGlobalSearchResults(state.detailSearch);
+  syncSearchTypeIndicator(true);
+}
+
+function syncSearchTypeIndicator(animate = false) {
+  requestAnimationFrame(() => {
+    const box = $('#type-switch');
+    const buttons = [...box.querySelectorAll('.type-btn')]
+      .filter((button) => getComputedStyle(button).display !== 'none');
+    const index = buttons.findIndex((button) => button.dataset.type === state.searchType);
+    if (index >= 0) setSwitchIndicator(box, index, animate);
   });
 }
 
@@ -4220,20 +4306,27 @@ function fmtRangeCompact(start, end) {
 function syncDetailFilterLabel() {
   const el = $('#detail-filter-label');
   if (!el) return;
-  let time = Core.RANGE_LABELS[state.detailRange] || '全部';
-  if (state.detailRange === 'day' && state.detailDay) {
-    time = fmtRangeShort(state.detailDay, state.detailEndDay || state.detailDay);
+  const range = state.searchMode ? state.searchRange : state.detailRange;
+  const day = state.searchMode ? state.searchDay : state.detailDay;
+  const endDay = state.searchMode ? state.searchEndDay : state.detailEndDay;
+  const category = state.searchMode ? state.searchCategory : state.detailCategory;
+  let time = Core.RANGE_LABELS[range] || '全部';
+  if (range === 'day' && day) {
+    time = fmtRangeShort(day, endDay || day);
   }
-  el.textContent = state.detailCategory ? `${time} · ${state.detailCategory}` : time;
+  el.textContent = category ? `${time} · ${category}` : time;
   const btn = $('#detail-filter-btn');
-  if (btn) btn.classList.toggle('active', state.detailRange !== 'all' || !!state.detailCategory);
+  if (btn) btn.classList.toggle('active', range !== 'all' || !!category);
 }
 
 // 今天 / 昨天 本质上也是"某一天"，这里统一算成高亮哪个 chip
 function activeTimeChip() {
-  if (state.detailRange !== 'day') return state.detailRange;
-  if (state.detailEndDay && dayKey(state.detailEndDay) !== dayKey(state.detailDay)) return 'pick';
-  const off = Math.round((dayKey(Date.now()) - state.detailDay) / LOCAL_DAY_MS);
+  const range = state.searchMode ? state.searchRange : state.detailRange;
+  const day = state.searchMode ? state.searchDay : state.detailDay;
+  const endDay = state.searchMode ? state.searchEndDay : state.detailEndDay;
+  if (range !== 'day') return range;
+  if (endDay && dayKey(endDay) !== dayKey(day)) return 'pick';
+  const off = Math.round((dayKey(Date.now()) - day) / LOCAL_DAY_MS);
   if (off === 0) return 'today';
   if (off === 1) return 'yesterday';
   return 'pick';
@@ -4246,25 +4339,33 @@ function syncFilterSheet() {
   });
   const pick = $('#filter-pick-date');
   if (pick) {
-    pick.textContent = active === 'pick' && state.detailDay
-      ? fmtRangeShort(state.detailDay, state.detailEndDay || state.detailDay)
+    const day = state.searchMode ? state.searchDay : state.detailDay;
+    const endDay = state.searchMode ? state.searchEndDay : state.detailEndDay;
+    pick.textContent = active === 'pick' && day
+      ? fmtRangeShort(day, endDay || day)
       : '选择日期…';
   }
 
+  const catSec = $('#filter-cat-sec');
   const box = $('#filter-cat-chips');
   if (!box) return;
+  const showCategories = !state.searchMode || state.searchType !== 'all';
+  if (catSec) catSec.classList.toggle('hidden', !showCategories);
   box.innerHTML = '';
+  if (!showCategories) return;
+  const type = state.searchMode ? state.searchType : state.detailType;
+  const activeCategory = state.searchMode ? state.searchCategory : state.detailCategory;
   const mk = (name, label) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'filter-chip';
     b.dataset.cat = name;
     b.textContent = label;
-    b.classList.toggle('active', (state.detailCategory || '') === name);
+    b.classList.toggle('active', (activeCategory || '') === name);
     box.appendChild(b);
   };
   mk('', '全部分类');
-  detailCatsForType().forEach((c) => mk(c.name, `${c.icon} ${c.name}`));
+  detailCatsForType(type).forEach((c) => mk(c.name, `${c.icon} ${c.name}`));
 }
 
 function setDetailFilter(patch) {
@@ -4292,6 +4393,34 @@ function setDetailFilter(patch) {
   syncDetailFilterLabel();
   syncFilterSheet();
   renderDetail();
+}
+
+function setSearchFilter(patch) {
+  if (patch.range !== undefined) state.searchRange = patch.range;
+  if (patch.day !== undefined) {
+    state.searchDay = patch.day;
+    state.searchEndDay = patch.endDay !== undefined ? patch.endDay : patch.day;
+  } else if (patch.endDay !== undefined) {
+    state.searchEndDay = patch.endDay;
+  }
+  if (patch.category !== undefined) state.searchCategory = patch.category;
+  if (state.searchRange !== 'day') {
+    state.searchDay = 0;
+    state.searchEndDay = 0;
+  } else {
+    if (!state.searchEndDay) state.searchEndDay = state.searchDay;
+    if (state.searchEndDay < state.searchDay) {
+      [state.searchDay, state.searchEndDay] = [state.searchEndDay, state.searchDay];
+    }
+  }
+  syncDetailFilterLabel();
+  syncFilterSheet();
+  renderDetail();
+}
+
+function applyVisibleFilter(patch) {
+  if (state.searchMode) setSearchFilter(patch);
+  else setDetailFilter(patch);
 }
 
 function closeFilterSheet() {
@@ -4334,21 +4463,21 @@ $('#filter-time-chips').addEventListener('click', (e) => {
   const btn = e.target.closest('.filter-chip');
   if (!btn) return;
   const r = btn.dataset.range;
-  if (r === 'today') { setDetailFilter({ range: 'day', day: dayKey(Date.now()) }); return; }
-  if (r === 'yesterday') { setDetailFilter({ range: 'day', day: dayKey(Date.now()) - LOCAL_DAY_MS }); return; }
+  if (r === 'today') { applyVisibleFilter({ range: 'day', day: dayKey(Date.now()) }); return; }
+  if (r === 'yesterday') { applyVisibleFilter({ range: 'day', day: dayKey(Date.now()) - LOCAL_DAY_MS }); return; }
   if (r === 'pick') { openDateSheet(); return; }
-  setDetailFilter({ range: r });
+  applyVisibleFilter({ range: r });
 });
 
 $('#filter-cat-chips').addEventListener('click', (e) => {
   const btn = e.target.closest('.filter-chip');
   if (!btn) return;
-  setDetailFilter({ category: btn.dataset.cat || '' });
+  applyVisibleFilter({ category: btn.dataset.cat || '' });
 });
 
 $('#filter-close').addEventListener('click', closeFilterSheet);
 $('#filter-reset').addEventListener('click', () => {
-  setDetailFilter({ range: 'all', category: '' });
+  applyVisibleFilter({ range: 'all', category: '' });
 });
 
 /* —— 选择日期区间：第一次点开始，第二次点结束 —— */
@@ -4362,9 +4491,12 @@ function openDateSheet() {
   // 日历是从筛选面板里打开的：先把下面那层收起来，避免两个弹层叠在一起看不清
   dateSheetFromFilter = !$('#range-sheet').classList.contains('hidden');
   if (dateSheetFromFilter) $('#range-sheet').classList.add('hidden');
-  const base = state.detailRange === 'day' && state.detailDay ? new Date(state.detailDay) : new Date();
-  calState.start = state.detailRange === 'day' ? state.detailDay : 0;
-  calState.end = state.detailRange === 'day' ? (state.detailEndDay || state.detailDay) : 0;
+  const range = state.searchMode ? state.searchRange : state.detailRange;
+  const day = state.searchMode ? state.searchDay : state.detailDay;
+  const endDay = state.searchMode ? state.searchEndDay : state.detailEndDay;
+  const base = range === 'day' && day ? new Date(day) : new Date();
+  calState.start = range === 'day' ? day : 0;
+  calState.end = range === 'day' ? (endDay || day) : 0;
   calDraftTouched = false;
   calState.year = base.getFullYear();
   calState.month = base.getMonth();
@@ -4447,7 +4579,7 @@ function applyCalendarRange(start, end) {
     renderStats();
     return;
   }
-  setDetailFilter({ range: 'day', day: from, endDay: to });
+  applyVisibleFilter({ range: 'day', day: from, endDay: to });
   closeDateSheet();
 }
 
