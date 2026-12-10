@@ -1193,6 +1193,15 @@ body.kb-open {
 .cat-group-block.collapsed {
   margin-bottom: 8px;
 }
+.cat-group-block.pinned-group {
+  margin-bottom: 18px;
+}
+.cat-group-block.pinned-group .cat-group-head {
+  color: var(--brand);
+}
+.cat-group-block.pinned-group .cat-group-name {
+  color: var(--brand);
+}
 .cat-group-block.collapsed .group-list {
   display: none;
 }
@@ -1781,6 +1790,15 @@ body.kb-open {
 .note-actions .note-body-copy {
   color: var(--brand);
 }
+.note-actions .pin-note {
+  color: var(--text-2);
+}
+.note-actions .pin-note.active {
+  color: var(--brand);
+}
+.note-actions .pin-note.active svg {
+  fill: var(--brand-tint);
+}
 .list-item.note-entry.expanded {
   height: auto;
   max-height: none;
@@ -1954,6 +1972,12 @@ body.kb-open {
   color: var(--text);
   user-select: text;
   word-break: break-all;
+}
+.password-pinned-time {
+  flex-shrink: 0;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  white-space: nowrap;
 }
 .password-actions {
   margin-left: 2px;

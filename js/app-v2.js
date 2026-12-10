@@ -87,6 +87,7 @@ const SVG_PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M
 const SVG_EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.7 12s3.5-6 9.3-6 9.3 6 9.3 6-3.5 6-9.3 6-9.3-6-9.3-6z"/><circle cx="12" cy="12" r="2.7"/></svg>';
 const SVG_EYE_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.7 12s3.5-6 9.3-6 9.3 6 9.3 6-3.5 6-9.3 6-9.3-6-9.3-6z"/><circle cx="12" cy="12" r="2.7"/><path d="m4 4 16 16"/></svg>';
 const SVG_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="10.5" height="10.5" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>';
+const SVG_PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 4.5h7l-.8 5 3.3 3.2v1.4H6v-1.4l3.3-3.2-.8-5z"/><path d="M12 14.1v5.4"/></svg>';
 const SVG_CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 // 分组标题前面那个折叠箭头：展开时朝下，折叠时转 90° 朝右
 const SVG_CARET = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15 17.5 9.5"/></svg>';
@@ -699,7 +700,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v150';
+const BUILD_VERSION = 'v151';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -2487,8 +2488,24 @@ function renderDetailPane(type, data, range, category) {
   box.style.display = 'flex';
   empty.classList.add('hidden');
   empty.style.display = 'none';
-  if (isNote && category) {
-    data.entries.forEach((entry) => box.appendChild(entryRow(entry, true)));
+  if (isNote) {
+    const pinned = data.entries
+      .filter((entry) => Number(entry.data.pinnedAt) > 0)
+      .sort((a, b) => Number(b.data.pinnedAt) - Number(a.data.pinnedAt));
+    const normal = data.entries.filter((entry) => !(Number(entry.data.pinnedAt) > 0));
+    if (pinned.length) {
+      const block = groupBlock(
+        `detail|pinned|${category || 'all'}`,
+        `<span class="cat-group-name">📌 置顶</span>
+         <span class="cat-group-meta">${pinned.length} 条</span>`,
+        pinned.map((entry) => entryRow(entry, false, '', true))
+      );
+      block.classList.add('pinned-group');
+      box.appendChild(block);
+    }
+    if (category) normal.forEach((entry) => box.appendChild(entryRow(entry, true)));
+    else groupBy(normal, (entry) => dayKey(entry.data.date))
+      .forEach((items) => box.appendChild(dayGroupBlock(items)));
     return;
   }
   groupBy(data.entries, (e) => dayKey(e.data.date)).forEach((items) => {
@@ -2692,10 +2709,10 @@ function detailSearchEmpty(query) {
 }
 
 // 一条条目 -> 一行 DOM
-function entryRow(entry, hideCatName, detailType = entry.detailType || '') {
+function entryRow(entry, hideCatName, detailType = entry.detailType || '', fullTime = false) {
   const row = entry.kind === 'bills'
     ? billRow(entry.data, hideCatName)
-    : noteRow(entry.data, hideCatName);
+    : noteRow(entry.data, hideCatName, fullTime);
   if (detailType) row.dataset.detailType = detailType;
   return row;
 }
@@ -2883,6 +2900,10 @@ $('#page-detail').addEventListener('click', async (e) => {
   }
   if (e.target.closest('.del-note')) { await deleteNote(entry.data); return; }
   if (e.target.closest('[data-inline-note-item]')) return;
+  if (e.target.closest('.pin-note')) {
+    await toggleNotePinned(entry.data);
+    return;
+  }
   const quickCopy = e.target.closest('.note-body-copy');
   if (quickCopy) {
     const value = Core.noteBodyCopyText(entry.data);
@@ -3145,8 +3166,8 @@ function noteInlineActionsHtml(isChecklist) {
 }
 
 // 一条顺手记（hideCatName = 当前是只看分类，列表里不再重复分类名）
-function noteRow(n, hideCatName) {
-  if (isPasswordCategory(n.category)) return passwordRow(n);
+function noteRow(n, hideCatName, fullTime = false) {
+  if (isPasswordCategory(n.category)) return passwordRow(n, fullTime);
   const cat = topCatsOfType('note').find((c) => c.name === n.category) || null;
   const due = n.remindAt && !n.remindDone && n.remindAt <= Date.now();
   const remindHtml = n.remindAt
@@ -3159,8 +3180,9 @@ function noteRow(n, hideCatName) {
   const doneCount = isChecklist ? n.items.filter((it) => it.done).length : 0;
   const checklistMeta = isChecklist ? `完成 ${doneCount}/${n.items.length}` : '';
   const sub = [hideCatName ? '' : catLabel, checklistMeta, noteRemarkText(n),
-    hideCatName ? fmtTime(n.date) : hhmm(n.date)].filter(Boolean).join(' · ');
+    hideCatName || fullTime ? fmtTime(n.date) : hhmm(n.date)].filter(Boolean).join(' · ');
   const quickCopyValue = Core.noteBodyCopyText(n);
+  const pinned = Number(n.pinnedAt) > 0;
   const expanded = Number(state.expandedNoteId) === Number(n.id);
   const item = document.createElement('div');
   item.className = 'list-item note-entry'
@@ -3179,6 +3201,7 @@ function noteRow(n, hideCatName) {
         <div class="item-sub note-entry-sub">${remindHtml}${escapeHtml(sub)}</div>
         <div class="note-actions">
           ${quickCopyValue ? iconBtn('note-body-copy', '复制正文', SVG_COPY, n.id) : ''}
+          ${iconBtn('pin-note' + (pinned ? ' active' : ''), pinned ? '取消置顶' : '置顶', SVG_PIN, n.id)}
           ${iconBtn('danger del-note', '删除', SVG_TRASH, n.id)}
         </div>
       </div>
@@ -3190,12 +3213,13 @@ function noteRow(n, hideCatName) {
   return item;
 }
 
-function passwordRow(n) {
+function passwordRow(n, fullTime = false) {
   const item = document.createElement('div');
   item.className = 'list-item password-row';
   item.dataset.id = n.id;
   item.dataset.kind = 'notes';
   const hasPassword = typeof n.password === 'string' && n.password.length > 0;
+  const pinned = Number(n.pinnedAt) > 0;
   item.innerHTML = `
     <div class="item-icon">🔑</div>
     <div class="item-main">
@@ -3203,12 +3227,14 @@ function passwordRow(n) {
         <div class="item-title">${escapeHtml(n.text || '未命名密码')}</div>
       </div>
       <div class="note-meta-line password-line">
+        ${fullTime ? `<span class="password-pinned-time">${escapeHtml(fmtTime(n.date))}</span>` : ''}
         <span class="password-value">${hasPassword ? '••••••••' : '点一下补录实际密码'}</span>
         <div class="note-actions password-actions">
           ${hasPassword ? `<button type="button" class="password-icon-btn pw-reveal"
             aria-label="显示密码" aria-pressed="false" title="显示密码">${SVG_EYE}</button>
           <button type="button" class="password-icon-btn pw-copy"
             aria-label="复制密码" title="复制密码">${SVG_COPY}</button>` : ''}
+          ${iconBtn('pin-note' + (pinned ? ' active' : ''), pinned ? '取消置顶' : '置顶', SVG_PIN, n.id)}
           ${iconBtn('danger del-note password-delete', '删除', SVG_TRASH, n.id)}
         </div>
       </div>
@@ -3291,6 +3317,22 @@ async function deleteNote(note, ask = true) {
   await renderDetail();
   showUndo('已删除顺手记', async () => {
     await dbAdd('notes', { ...fresh }); // 连 id 一起还原
+    await renderDetail();
+  });
+}
+
+async function toggleNotePinned(note) {
+  const fresh = (await dbGetAll('notes')).find((n) => n.id === note.id) || note;
+  const before = { ...fresh };
+  const wasPinned = Number(fresh.pinnedAt) > 0;
+  const next = { ...fresh };
+  if (wasPinned) delete next.pinnedAt;
+  else next.pinnedAt = Date.now();
+  hideUndo();
+  await dbPut('notes', next);
+  await renderDetail();
+  showUndo(wasPinned ? '已取消置顶' : '已置顶', async () => {
+    await dbPut('notes', before);
     await renderDetail();
   });
 }

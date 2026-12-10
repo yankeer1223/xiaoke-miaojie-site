@@ -9,7 +9,7 @@
  * - HTML / JS / CSS：网络优先，保证在线时拿到最新代码；
  * - /icons/ 图片：缓存优先、后台更新，避免弱网下已缓存的猫图还要等网络。
  */
-const CACHE = 'xiaoke-miaojia-v150';
+const CACHE = 'xiaoke-miaojia-v151';
 
 // 这些是"骨架"，装的时候先塞进缓存，保证断网也能打开
 const CORE = [
