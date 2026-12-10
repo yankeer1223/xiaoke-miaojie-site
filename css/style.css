@@ -1205,8 +1205,8 @@ body.kb-open {
 /* 搜索框的吸顶底板：连上下留白一起不透明，避免列表从缝隙里透出来 */
 .detail-search-shell {
   position: sticky;
-  top: var(--sticky-filter-h);
-  z-index: 3;
+  top: 0;
+  z-index: 5;
   padding: 7px 0 8px;
   background: var(--bg);
 }
@@ -1265,6 +1265,18 @@ body.kb-open {
 #page-detail.detail-search-visible .cat-group-head {
   top: calc(var(--sticky-filter-h) + var(--detail-search-h));
   z-index: 2;
+}
+.detail-global-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#page-detail.global-searching .filter-bar,
+#page-detail.global-searching .detail-carousel-viewport {
+  display: none;
+}
+#page-detail.global-searching .cat-group-head {
+  top: var(--detail-search-h);
 }
 
 /* 具体分类用紧凑列表，搜索后能在一屏看到更多记录 */
@@ -1367,7 +1379,7 @@ body.kb-open {
    两者必须一致，改这里记得同步改 :root 里的值 */
 .filter-bar {
   position: sticky;
-  top: 0;
+  top: var(--detail-search-h);
   z-index: 4;
   display: flex;
   align-items: center;

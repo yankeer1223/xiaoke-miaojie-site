@@ -688,7 +688,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v143';
+const BUILD_VERSION = 'v144';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -2481,7 +2481,11 @@ async function renderDetail() {
     storeActiveDetailFilter();
   }
 
-  renderAllDetailPanes();
+  const searching = !!String(state.detailSearch || '').trim();
+  $('#page-detail').classList.toggle('global-searching', searching);
+  $('#detail-global-results').classList.toggle('hidden', !searching);
+  if (searching) renderGlobalSearchResults(state.detailSearch);
+  else renderAllDetailPanes();
 }
 
 function renderAllDetailPanes({ sync = true } = {}) {
@@ -2489,8 +2493,7 @@ function renderAllDetailPanes({ sync = true } = {}) {
   const range = state.detailRange;
   DETAIL_TYPE_ORDER.forEach((type) => {
     const category = detailCategoryFor(type);
-    const search = type === state.detailType ? state.detailSearch : '';
-    const data = detailEntriesFor(type, bills, notes, range, category, search);
+    const data = detailEntriesFor(type, bills, notes, range, category, '');
     detailCacheByType[type] = data.entries;
     renderDetailPane(type, data, range, category);
   });
@@ -2501,6 +2504,47 @@ function renderAllDetailPanes({ sync = true } = {}) {
   syncDetailFilterLabel();
   syncFilterSheet();
   if (sync) syncDetailCarouselLayout(false);
+}
+
+function renderGlobalSearchResults(query) {
+  const needle = String(query || '').trim().toLocaleLowerCase();
+  const { bills, notes } = detailDataCache;
+  const entries = [
+    ...bills.map((item) => ({
+      kind: 'bills',
+      detailType: item.kind === 'income' ? 'income' : 'expense',
+      data: item,
+    })),
+    ...notes.map((item) => ({ kind: 'notes', detailType: 'notes', data: item })),
+  ].filter((entry) => matchesDetailSearch(entry.data, entry.detailType, needle))
+    .sort((a, b) => (b.data.date || 0) - (a.data.date || 0));
+
+  const list = $('#detail-global-list');
+  list.innerHTML = '';
+  $('#detail-page-ip').classList.toggle('hidden', !entries.length);
+  if (!entries.length) {
+    list.appendChild(detailSearchEmpty(query));
+    return;
+  }
+  groupBy(entries, (entry) => dayKey(entry.data.date)).forEach((items) => {
+    list.appendChild(globalDayGroupBlock(items));
+  });
+}
+
+function globalDayGroupBlock(entries) {
+  const expenseCount = entries.filter((e) => e.detailType === 'expense').length;
+  const incomeCount = entries.filter((e) => e.detailType === 'income').length;
+  const noteCount = entries.filter((e) => e.detailType === 'notes').length;
+  const pieces = [];
+  if (expenseCount) pieces.push(`${expenseCount} 笔支出`);
+  if (incomeCount) pieces.push(`${incomeCount} 笔收入`);
+  if (noteCount) pieces.push(`${noteCount} 条顺手记`);
+  return groupBlock(
+    `detail|search|${dayKey(entries[0].data.date)}`,
+    `<span class="cat-group-name">${escapeHtml(fmtDayLabel(entries[0].data.date))}</span>
+     <span class="cat-group-meta">${pieces.join(' · ')}</span>`,
+    entries.map((e) => entryRow(e, false, e.detailType))
+  );
 }
 
 function matchesDetailSearch(item, type, needle) {
@@ -2539,26 +2583,9 @@ function syncDetailSearchBar(type) {
   const clear = $('#detail-search-clear');
   const page = $('#page-detail');
   if (!shell || !bar || !input || !clear) return;
-  const show = ['expense', 'income', 'notes'].indexOf(type) >= 0;
-  shell.classList.toggle('hidden', !show);
-  if (page) page.classList.toggle('detail-search-visible', show);
-  if (!show) {
-    state.detailSearch = '';
-    input.value = '';
-    clear.classList.add('hidden');
-    return;
-  }
-  if (type === 'notes') {
-    input.placeholder = state.detailCategory
-      ? (isPasswordCategory(state.detailCategory)
-        ? '搜索密码名称'
-        : `搜索${state.detailCategory}`)
-      : '搜索全部顺手记';
-  } else {
-    input.placeholder = state.detailCategory
-      ? `搜索${state.detailCategory}`
-      : (type === 'income' ? '搜索收入' : '搜索支出');
-  }
+  shell.classList.remove('hidden');
+  if (page) page.classList.add('detail-search-visible');
+  input.placeholder = '搜索全部明细';
   input.value = state.detailSearch || '';
   clear.classList.toggle('hidden', !state.detailSearch);
 }
@@ -2577,9 +2604,12 @@ function detailSearchEmpty(query) {
 }
 
 // 一条条目 -> 一行 DOM
-function entryRow(entry, hideCatName) {
-  if (entry.kind === 'bills') return billRow(entry.data, hideCatName);
-  return noteRow(entry.data, hideCatName);
+function entryRow(entry, hideCatName, detailType = entry.detailType || '') {
+  const row = entry.kind === 'bills'
+    ? billRow(entry.data, hideCatName)
+    : noteRow(entry.data, hideCatName);
+  if (detailType) row.dataset.detailType = detailType;
+  return row;
 }
 
 // 空列表提示语：分清楚是"筛出来是空的"还是"本来就没有"
@@ -2697,7 +2727,7 @@ function dayGroupBlock(entries) {
     `detail|time|${dayKey(entries[0].data.date)}`,
     `<span class="cat-group-name">${escapeHtml(fmtDayLabel(entries[0].data.date))}</span>
      <span class="cat-group-meta">${pieces.join(' · ')}</span>`,
-    entries.map((e) => entryRow(e, false))
+    entries.map((e) => entryRow(e, false, e.detailType || ''))
   );
 }
 
@@ -2762,17 +2792,18 @@ $('#page-detail').addEventListener('click', async (e) => {
     return;
   }
   if (e.target.closest('.note-inline-panel')) return;
-  toggleExpandedNoteRow(entry.data.id);
+  toggleExpandedNoteRow(entry.data.id, row);
 });
 
-function toggleExpandedNoteRow(id) {
+function toggleExpandedNoteRow(id, sourceRow) {
   const next = Number(state.expandedNoteId) === Number(id) ? null : Number(id);
   state.expandedNoteId = next;
-  document.querySelectorAll('.detail-pane .note-entry.expanded').forEach((row) => {
+  const scope = sourceRow?.closest('.detail-global-list, .detail-pane') || document;
+  scope.querySelectorAll('.note-entry.expanded').forEach((row) => {
     if (row.dataset.id !== String(next)) row.classList.remove('expanded');
   });
   if (!next) return;
-  const row = document.querySelector(`.detail-pane .note-entry[data-id="${next}"]`);
+  const row = scope.querySelector(`.note-entry[data-id="${next}"]`);
   if (!row) return;
   row.classList.add('expanded');
   requestAnimationFrame(() => {
@@ -2808,9 +2839,16 @@ $('#page-detail').addEventListener('change', async (e) => {
 function findEntry(row) {
   const id = Number(row.dataset.id);
   const kind = row.dataset.kind;
-  const type = row.closest('.detail-pane')?.dataset.detailType || state.detailType;
-  return (detailCacheByType[type] || [])
-    .find((x) => x.kind === kind && Number(x.data.id) === id) || null;
+  const type = row.dataset.detailType
+    || row.closest('.detail-pane')?.dataset.detailType
+    || state.detailType;
+  const cached = (detailCacheByType[type] || [])
+    .find((x) => x.kind === kind && Number(x.data.id) === id);
+  if (cached) return cached;
+  const source = kind === 'notes' ? detailDataCache.notes : detailDataCache.bills;
+  return source.find((item) => Number(item.id) === id)
+    ? { kind, detailType: type, data: source.find((item) => Number(item.id) === id) }
+    : null;
 }
 
 // 删除一条记账（ask=false 用于左滑删除，靠撤销兜底）
