@@ -699,7 +699,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v146';
+const BUILD_VERSION = 'v147';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -5154,6 +5154,33 @@ function statCatOf(name, isIncome) {
     || { name: name || '未分类', icon: '📦' };
 }
 
+function finishDetailJump() {
+  requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }));
+}
+
+function jumpToExpenseDay(dayTs) {
+  storeActiveDetailFilter();
+  state.detailType = 'expense';
+  state.detailTypeManual = true;
+  state.detailRange = 'day';
+  state.detailDay = dayKey(dayTs);
+  state.detailEndDay = state.detailDay;
+  state.detailCategory = '';
+  state.detailCategoryGroup = [];
+  state.detailSearch = '';
+  state.expandedNoteId = null;
+  prefs.setValue('detail-type', 'expense');
+  storeActiveDetailFilter();
+  syncTypeButtons();
+  syncDetailFilterLabel();
+  syncFilterSheet();
+  switchTab('page-detail');
+  finishDetailJump();
+}
+
 function renderStatCats(pane, list, type) {
   const isIncome = type === 'income';
   const box = pane.querySelector('.stat-cats');
@@ -5248,10 +5275,7 @@ function renderStatCats(pane, list, type) {
         syncDetailFilterLabel();
         syncFilterSheet();
         switchTab('page-detail');
-        requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          window.scrollTo({ top: 0, behavior: 'auto' });
-        }));
+        finishDetailJump();
       });
     legend.appendChild(row);
   });
@@ -5278,13 +5302,13 @@ function renderStatDays(pane, days) {
   const metrics = Core.dayChartMetrics(days);
   const { max, maxIndex, average, axisMax } = metrics;
   box.classList.remove('show-values');
-  box.setAttribute('aria-label', '每日支出柱状图，点按查看每天总额');
+  box.setAttribute('aria-label', '每日支出柱状图，点按有支出的日柱查看当天明细');
   const cols = [];
 
   const selectDay = (index) => {
     cols.forEach((col, i) => col.classList.toggle('active', i === index));
     const day = days[index];
-    picker.innerHTML = `<span>${index === maxIndex ? '最高支出日' : '点按日柱查看每天支出'}</span><b>${fmtDayShort(day.day)} · ¥${fmtAmount(day.expense)}</b>`;
+    picker.innerHTML = `<span>${index === maxIndex ? '最高支出日' : '点按有支出的日柱查看当天明细'}</span><b>${fmtDayShort(day.day)} · ¥${fmtAmount(day.expense)}</b>`;
   };
 
   days.forEach((d, index) => {
@@ -5294,8 +5318,9 @@ function renderStatDays(pane, days) {
       + (index === maxIndex ? ' max' : '')
       + (index === 0 ? ' edge-start' : '')
       + (index === days.length - 1 ? ' edge-end' : '');
-    col.title = `${fmtDayLabel(d.day)}：¥${fmtAmount(d.expense)}`;
-    col.setAttribute('aria-label', `${fmtDayShort(d.day)}支出${fmtAmount(d.expense)}元`);
+    col.dataset.day = String(d.day);
+    col.title = `${fmtDayLabel(d.day)}：¥${fmtAmount(d.expense)}，查看当天明细`;
+    col.setAttribute('aria-label', `${fmtDayShort(d.day)}支出${fmtAmount(d.expense)}元，查看当天明细`);
     const ratio = axisMax > 0 ? d.expense / axisMax : 0;
     col.style.setProperty('--value-bottom', `${ratio * 100}%`);
     col.innerHTML = `
@@ -5303,7 +5328,10 @@ function renderStatDays(pane, days) {
       <span class="stat-day-bar${d.expense > 0 ? '' : ' zero'}"></span>`;
     const bar = col.querySelector('.stat-day-bar');
     bar.style.height = `${d.expense > 0 ? Math.max(2, ratio * 100) : 0.8}%`;
-    col.addEventListener('click', () => selectDay(index));
+    col.addEventListener('click', () => {
+      if (d.expense > 0) jumpToExpenseDay(d.day);
+      else selectDay(index);
+    });
     cols.push(col);
     box.appendChild(col);
   });
