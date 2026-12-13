@@ -2659,7 +2659,7 @@ body.kb-open {
 
 /* ===== 分类分布：环形扇形图 + 可点图例 =====
    圆心放总额，右侧图例承担"具体是哪个分类、多少钱"；
-   图例整行可点 → 跳明细并带上该分类筛选。 */
+   有子分类的父分类先展开，子分类再跳明细并带上父子筛选。 */
 .stat-chart {
   display: flex;
   align-items: center;
@@ -2723,6 +2723,25 @@ body.kb-open {
   cursor: pointer;
 }
 .stat-legend-row:active { background: var(--sink-soft); }
+.stat-legend-row.expandable {
+  padding-right: 4px;
+  border-radius: 8px;
+}
+.stat-legend-row.expandable.expanded {
+  background: var(--sink-soft);
+}
+.stat-legend-toggle {
+  width: 10px;
+  flex-shrink: 0;
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 1;
+  text-align: center;
+  transition: transform 0.18s ease;
+}
+.stat-legend-row.expanded > .stat-legend-toggle {
+  transform: rotate(90deg);
+}
 .stat-legend-dot {
   width: 8px;
   height: 8px;
@@ -2754,6 +2773,27 @@ body.kb-open {
 .stat-legend-amount.income { color: var(--success); }
 .stat-legend-row.other {
   color: var(--text-2);
+}
+.stat-legend-child {
+  padding: 4px 4px 4px 22px;
+  border-radius: 8px;
+}
+.stat-legend-child .stat-legend-name {
+  color: var(--text-2);
+  font-size: var(--fs-11);
+}
+.stat-legend-child .stat-legend-amount {
+  color: var(--text-2);
+  font-size: var(--fs-11);
+}
+.stat-legend-child.unassigned .stat-legend-name,
+.stat-legend-child.unassigned .stat-legend-amount {
+  opacity: 0.82;
+}
+.stat-legend-child-mark {
+  width: 12px;
+  font-size: 13px;
+  transform: none;
 }
 
 /* 320px 级窄屏：图和图例上下排，避免图例被挤成一条线 */
@@ -3057,6 +3097,10 @@ body.kb-open {
 }
 .setting-value em {
   font-style: normal;
+}
+.setting-value.safety-warn {
+  color: var(--brand);
+  font-weight: 600;
 }
 /* 可点进下一层的行，右边给一个箭头，让人知道点得进去 */
 .setting-row .chev {

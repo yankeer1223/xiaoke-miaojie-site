@@ -382,18 +382,40 @@
 
       // 支出 / 收入各自聚合，两个分母互不影响
       const name = r.category || '';
+      const subcategory = String(r.subcategory || '').trim();
       const bucket = isIncome ? incomeCats : expenseCats;
-      bucket.set(name, (bucket.get(name) || 0) + amount);
+      const category = bucket.get(name) || { amount: 0, subcategories: new Map() };
+      category.amount += amount;
+      category.subcategories.set(
+        subcategory,
+        (category.subcategories.get(subcategory) || 0) + amount
+      );
+      bucket.set(name, category);
     });
 
     result.balance = result.incomeTotal - result.expenseTotal;
 
     const catList = (map, total) => Array.from(map.entries())
-      .map(([name, amount]) => ({
-        name,
-        amount,
-        ratio: total > 0 ? amount / total : 0,
-      }))
+      .map(([name, category]) => {
+        const subcategories = Array.from(category.subcategories.entries())
+          .map(([subcategory, amount]) => ({
+            name: subcategory,
+            amount,
+            ratio: category.amount > 0 ? amount / category.amount : 0,
+            isUnassigned: !subcategory,
+          }))
+          .sort((a, b) => {
+            if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+            return b.amount - a.amount
+              || String(a.name).localeCompare(String(b.name), 'zh');
+          });
+        return {
+          name,
+          amount: category.amount,
+          ratio: total > 0 ? category.amount / total : 0,
+          subcategories,
+        };
+      })
       .sort((a, b) => b.amount - a.amount || String(a.name).localeCompare(String(b.name), 'zh'));
 
     result.byCategory = catList(expenseCats, result.expenseTotal);
@@ -444,6 +466,39 @@
       maxIndex: max > 0 ? values.indexOf(max) : -1,
       average: list.length ? total / list.length : 0,
       axisMax,
+    };
+  }
+
+  /* ---------- 备份提醒 ---------- */
+  // 只计算“该不该提醒”，不读存储，方便单测。
+  function backupReminderState({
+    lastBackupAt = 0,
+    dirtyChanges = 0,
+    recordCount = 0,
+    noteCount = 0,
+    lastReminderAt = 0,
+    dismissedUntil = 0,
+    now = Date.now(),
+  } = {}) {
+    const entryCount = Math.max(0, Number(recordCount) || 0)
+      + Math.max(0, Number(noteCount) || 0);
+    const hasData = entryCount > 0;
+    const last = Math.max(0, Number(lastBackupAt) || 0);
+    const changes = Math.max(0, Number(dirtyChanges) || 0);
+    const ageDays = last ? Math.max(0, Math.floor((now - last) / 86400000)) : null;
+    const neverBackedUp = hasData && !last && entryCount >= 5;
+    const ageDue = hasData && !!last && now - last >= 7 * 86400000;
+    const changesDue = hasData && changes >= 20;
+    const needsBackup = neverBackedUp || ageDue || changesDue;
+    const reason = changesDue ? 'changes' : (ageDue ? 'age' : (neverBackedUp ? 'never' : ''));
+    const remindedToday = !!lastReminderAt && dayKey(lastReminderAt) === dayKey(now);
+    const dismissed = Number(dismissedUntil) > now;
+    return {
+      entryCount,
+      ageDays,
+      needsBackup,
+      canRemind: needsBackup && !remindedToday && !dismissed,
+      reason,
     };
   }
 
@@ -536,6 +591,7 @@
     groupBy,
     summarize,
     dayChartMetrics,
+    backupReminderState,
     createPrefs,
   };
 });

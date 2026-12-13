@@ -474,11 +474,16 @@ function withDb(fn) {
   return Promise.reject(new Error('本地数据库还没开始打开'));
 }
 
+let backupTrackingReady = false;
+
 function dbAdd(store, obj) {
   return withDb((d) => new Promise((resolve, reject) => {
     const t = d.transaction(store, 'readwrite');
     const req = t.objectStore(store).add(obj);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      noteBackupMutation(store);
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
   }));
 }
@@ -494,7 +499,10 @@ function dbDelete(store, id) {
   return withDb((d) => new Promise((resolve, reject) => {
     const t = d.transaction(store, 'readwrite');
     const req = t.objectStore(store).delete(id);
-    req.onsuccess = () => resolve();
+    req.onsuccess = () => {
+      noteBackupMutation(store);
+      resolve();
+    };
     req.onerror = () => reject(req.error);
   }));
 }
@@ -502,7 +510,10 @@ function dbPut(store, obj) {
   return withDb((d) => new Promise((resolve, reject) => {
     const t = d.transaction(store, 'readwrite');
     const req = t.objectStore(store).put(obj);
-    req.onsuccess = () => resolve();
+    req.onsuccess = () => {
+      noteBackupMutation(store);
+      resolve();
+    };
     req.onerror = () => reject(req.error);
   }));
 }
@@ -510,7 +521,10 @@ function dbClear(store) {
   return withDb((d) => new Promise((resolve, reject) => {
     const t = d.transaction(store, 'readwrite');
     const req = t.objectStore(store).clear();
-    req.onsuccess = () => resolve();
+    req.onsuccess = () => {
+      noteBackupMutation(store);
+      resolve();
+    };
     req.onerror = () => reject(req.error);
   }));
 }
@@ -588,11 +602,15 @@ function initialDetailType() {
   return DETAIL_TYPES.indexOf(v) >= 0 ? v : 'expense';
 }
 
+// 明细筛选里的空字符串代表“整个父分类”；
+// 这个内部标记专门代表“父分类下没有选择子分类的记录”。
+const NO_SUBCATEGORY_FILTER = '__none__';
+
 const DETAIL_FILTER_DEFAULTS = {
-  all: { range: 'all', day: 0, endDay: 0, category: '', categoryGroup: [] },
-  expense: { range: 'thisMonth', day: 0, endDay: 0, category: '', categoryGroup: [] },
-  income: { range: 'thisMonth', day: 0, endDay: 0, category: '', categoryGroup: [] },
-  notes: { range: 'all', day: 0, endDay: 0, category: '', categoryGroup: [] },
+  all: { range: 'all', day: 0, endDay: 0, category: '', subcategory: '', categoryGroup: [] },
+  expense: { range: 'thisMonth', day: 0, endDay: 0, category: '', subcategory: '', categoryGroup: [] },
+  income: { range: 'thisMonth', day: 0, endDay: 0, category: '', subcategory: '', categoryGroup: [] },
+  notes: { range: 'all', day: 0, endDay: 0, category: '', subcategory: '', categoryGroup: [] },
 };
 const initialDetailTypeValue = initialDetailType();
 const initialDetailFilter = DETAIL_FILTER_DEFAULTS[initialDetailTypeValue];
@@ -637,6 +655,7 @@ const state = {
   detailDay: initialDetailFilter.day,
   detailEndDay: initialDetailFilter.endDay,
   detailCategory: initialDetailFilter.category,
+  detailSubcategory: initialDetailFilter.subcategory,
   detailCategoryGroup: [...initialDetailFilter.categoryGroup],
   detailSearch: '', // 当前明细类型 / 分类内的本地搜索
   searchMode: false,
@@ -650,6 +669,7 @@ const state = {
   statsDay: 0, // statsRange='day' 时选中的本地当天 0 点
   statsEndDay: 0,
   statsCatType: prefs.getValue('stats-cat-type', 'expense') === 'income' ? 'income' : 'expense',
+  statsExpandedCats: Object.create(null),
 };
 
 let companionTimer = 0;
@@ -662,6 +682,7 @@ function storeActiveDetailFilter() {
     day: state.detailDay,
     endDay: state.detailEndDay,
     category: state.detailCategory || '',
+    subcategory: state.detailSubcategory || '',
     categoryGroup: [...(state.detailCategoryGroup || [])],
   };
 }
@@ -672,6 +693,7 @@ function loadStoredDetailFilter(type) {
   state.detailDay = filter.day || 0;
   state.detailEndDay = filter.endDay || 0;
   state.detailCategory = filter.category || '';
+  state.detailSubcategory = filter.subcategory || '';
   state.detailCategoryGroup = [...(filter.categoryGroup || [])];
   state.detailSearch = '';
 }
@@ -700,7 +722,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v152';
+const BUILD_VERSION = 'v154';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1638,6 +1660,7 @@ function openPasswordBook(categoryName = '') {
   state.detailDay = 0;
   state.detailEndDay = 0;
   state.detailCategory = targetCategory;
+  state.detailSubcategory = '';
   state.detailCategoryGroup = [];
   state.detailSearch = '';
   prefs.setValue('detail-type', 'notes');
@@ -2214,13 +2237,25 @@ let undoTimer = null;
 let pendingUndo = null;
 
 // opts.noUndo = 这次只是个提示，没有可撤销的东西，把「撤销」按钮藏起来
-function showUndo(text, undoAction, opts) {
+function showActionToast(text, actionLabel, action, {
+  duration = 3000,
+  hideAction = false,
+} = {}) {
   $('#undo-text').textContent = text;
-  pendingUndo = undoAction;
-  $('#undo-btn').classList.toggle('hidden', !undoAction || !!(opts && opts.noUndo));
+  pendingUndo = action;
+  const btn = $('#undo-btn');
+  btn.textContent = actionLabel || '撤销';
+  btn.classList.toggle('hidden', hideAction || !action);
   $('#undo-toast').classList.remove('hidden');
   clearTimeout(undoTimer);
-  undoTimer = setTimeout(hideUndo, 3000);
+  undoTimer = setTimeout(hideUndo, duration);
+}
+
+function showUndo(text, undoAction, opts) {
+  showActionToast(text, '撤销', undoAction, {
+    duration: 3000,
+    hideAction: !undoAction || !!(opts && opts.noUndo),
+  });
 }
 
 function hideUndo() {
@@ -2421,7 +2456,7 @@ function detailCategoryFor(type) {
     : '';
 }
 
-function detailEntriesFor(type, bills, notes, range, category, searchText, categoryGroup = []) {
+function detailEntriesFor(type, bills, notes, range, category, searchText, categoryGroup = [], subcategory = '') {
   if (type === 'all') {
     const baseRaw = [
       ...bills.map((item) => ({
@@ -2445,11 +2480,16 @@ function detailEntriesFor(type, bills, notes, range, category, searchText, categ
   const isNote = type === 'notes';
   const kind = isNote ? 'notes' : 'bills';
   const wanted = type === 'income' ? 'income' : 'expense';
+  const wantsUnassigned = subcategory === NO_SUBCATEGORY_FILTER;
   const baseRaw = (isNote ? notes : bills).filter((x) => inDetailTime(x.date)
     && (isNote || (x.kind === 'income' ? 'income' : 'expense') === wanted)
     && (categoryGroup.length
       ? categoryGroup.indexOf(x.category || '') >= 0
-      : (!category || (x.category || '') === category)));
+      : (!category || (x.category || '') === category))
+    && (!subcategory
+      || (wantsUnassigned
+        ? !String(x.subcategory || '').trim()
+        : String(x.subcategory || '').trim() === subcategory)));
   const baseSorted = sortByMode(baseRaw, 'time', isNote ? 'note' : 'expense', (x) => x.category);
   const needle = String(searchText || '').trim().toLocaleLowerCase();
   const sorted = needle
@@ -2462,7 +2502,7 @@ function detailEntriesFor(type, bills, notes, range, category, searchText, categ
   };
 }
 
-function renderDetailPane(type, data, range, category) {
+function renderDetailPane(type, data, range, category, subcategory = '') {
   const pane = detailPaneFor(type);
   if (!pane) return;
   const box = pane.querySelector('.detail-list');
@@ -2482,7 +2522,7 @@ function renderDetailPane(type, data, range, category) {
     box.style.display = 'none';
     empty.classList.remove('hidden');
     empty.style.display = 'flex';
-    renderDetailEmpty(empty, type, range, category);
+    renderDetailEmpty(empty, type, range, category, subcategory);
     return;
   }
   box.style.display = 'flex';
@@ -2538,6 +2578,7 @@ async function renderDetail() {
       && state.detailCategory
       && !detailCatsForType(state.detailType).some((c) => c.name === state.detailCategory)) {
     state.detailCategory = '';
+    state.detailSubcategory = '';
     state.detailCategoryGroup = [];
     state.detailSearch = '';
     storeActiveDetailFilter();
@@ -2567,9 +2608,10 @@ function renderAllDetailPanes({ sync = true } = {}) {
   DETAIL_TYPE_ORDER.forEach((type) => {
     const category = detailCategoryFor(type);
     const categoryGroup = type === state.detailType ? (state.detailCategoryGroup || []) : [];
-    const data = detailEntriesFor(type, bills, notes, range, category, '', categoryGroup);
+    const subcategory = type === state.detailType ? (state.detailSubcategory || '') : '';
+    const data = detailEntriesFor(type, bills, notes, range, category, '', categoryGroup, subcategory);
     detailCacheByType[type] = data.entries;
-    renderDetailPane(type, data, range, category);
+    renderDetailPane(type, data, range, category, subcategory);
   });
 
   const activeEntries = detailCacheByType[state.detailType] || [];
@@ -2720,13 +2762,16 @@ function entryRow(entry, hideCatName, detailType = entry.detailType || '', fullT
 // 空列表提示语：分清楚是"筛出来是空的"还是"本来就没有"
 /* 空列表时该显示什么。
  * 不只是"没有数据"，还要说清楚**这里是什么**、**我该干嘛**。 */
-function renderDetailEmpty(empty, type, range, category) {
+function renderDetailEmpty(empty, type, range, category, subcategory = '') {
   const scope = range === 'all' ? '' : '这个范围里';
   let text = '';
   let action = '去记一笔';
 
   if (category) {
-    text = `${scope ? '这个范围里' : ''}没有「${category}」的记录。\n\n点上方「筛选」可以换分类，或者看全部分类。`;
+    const categoryLabel = subcategory
+      ? `${category} · ${subcategory === NO_SUBCATEGORY_FILTER ? '未选子分类' : subcategory}`
+      : category;
+    text = `${scope ? '这个范围里' : ''}没有「${categoryLabel}」的记录。\n\n点上方「筛选」可以换分类，或者看全部分类。`;
   } else if (type === 'all') {
     text = scope
       ? '这个范围里还没有任何记录'
@@ -4334,6 +4379,7 @@ async function applyDetailType(nextType, { animate = false, resetScroll = true }
       && state.detailCategory
       && !detailCatsForType().some((c) => c.name === state.detailCategory)) {
     state.detailCategory = '';
+    state.detailSubcategory = '';
     state.detailCategoryGroup = [];
     state.detailSearch = '';
   }
@@ -4413,11 +4459,15 @@ function syncDetailFilterLabel() {
   const day = state.searchMode ? state.searchDay : state.detailDay;
   const endDay = state.searchMode ? state.searchEndDay : state.detailEndDay;
   const category = state.searchMode ? state.searchCategory : state.detailCategory;
+  const subcategory = state.searchMode ? '' : state.detailSubcategory;
   let time = Core.RANGE_LABELS[range] || '全部';
   if (range === 'day' && day) {
     time = fmtRangeShort(day, endDay || day);
   }
-  el.textContent = category ? `${time} · ${category}` : time;
+  const categoryLabel = category
+    ? `${category}${subcategory ? ` · ${subcategory === NO_SUBCATEGORY_FILTER ? '未选子分类' : subcategory}` : ''}`
+    : '';
+  el.textContent = categoryLabel ? `${time} · ${categoryLabel}` : time;
   const btn = $('#detail-filter-btn');
   if (btn) btn.classList.toggle('active', range !== 'all' || !!category);
 }
@@ -4484,8 +4534,10 @@ function setDetailFilter(patch) {
   if (patch.category !== undefined) {
     if (patch.category !== state.detailCategory) state.detailSearch = '';
     state.detailCategory = patch.category;
+    state.detailSubcategory = '';
     state.detailCategoryGroup = [];
   }
+  if (patch.subcategory !== undefined) state.detailSubcategory = patch.subcategory;
   if (state.detailRange !== 'day') {
     state.detailDay = 0;
     state.detailEndDay = 0;
@@ -5161,7 +5213,12 @@ function renderStatsPane(range, records, notes) {
   pane.querySelectorAll('.stat-cat-switch .type-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.statType === state.statsCatType);
   });
-  renderStatCats(pane, isIncome ? s.byCategoryIncome : s.byCategory, isIncome ? 'income' : 'expense');
+  renderStatCats(
+    pane,
+    isIncome ? s.byCategoryIncome : s.byCategory,
+    isIncome ? 'income' : 'expense',
+    range
+  );
   pane.querySelector('.stat-days-section').classList.toggle('hidden', singleDay);
   renderStatDays(pane, s.byDay);
 }
@@ -5211,6 +5268,7 @@ function jumpToExpenseDay(dayTs) {
   state.detailDay = dayKey(dayTs);
   state.detailEndDay = state.detailDay;
   state.detailCategory = '';
+  state.detailSubcategory = '';
   state.detailCategoryGroup = [];
   state.detailSearch = '';
   state.expandedNoteId = null;
@@ -5223,7 +5281,69 @@ function jumpToExpenseDay(dayTs) {
   finishDetailJump();
 }
 
-function renderStatCats(pane, list, type) {
+function statsCatExpansionKey(range, type, category) {
+  return `${range}|${type}|${category}`;
+}
+
+function statCategoryChildren(category) {
+  const configured = subcatsOf(category.name, 'expense')
+    .map((cat) => cat.name)
+    .filter((name) => name && name !== category.name);
+  const amounts = new Map(configured.map((name) => [name, 0]));
+  let unassignedAmount = 0;
+  (category.subcategories || []).forEach((child) => {
+    const amount = Number(child.amount) || 0;
+    if (child.isUnassigned) {
+      unassignedAmount += amount;
+      return;
+    }
+    const name = String(child.name || '').trim();
+    if (name && name !== category.name) amounts.set(name, amount);
+  });
+  const named = Array.from(amounts.entries())
+    .map(([name, amount]) => ({ name, amount, isUnassigned: false }))
+    .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name, 'zh'));
+  if (unassignedAmount > 0 && (configured.length > 0 || named.length > 0)) {
+    named.push({ name: '未选子分类', amount: unassignedAmount, isUnassigned: true });
+  }
+  return named;
+}
+
+function jumpFromStats(range, category, isIncome, {
+  categoryGroup = [],
+  subcategory = '',
+} = {}) {
+  storeActiveDetailFilter();
+  state.detailType = isIncome ? 'income' : 'expense';
+  state.detailTypeManual = true;
+  prefs.setValue('detail-type', state.detailType);
+  if (range === 'today') {
+    state.detailRange = 'day';
+    state.detailDay = dayKey(Date.now());
+    state.detailEndDay = state.detailDay;
+  } else if (range === 'day') {
+    state.detailRange = 'day';
+    state.detailDay = state.statsDay;
+    state.detailEndDay = state.statsEndDay || state.statsDay;
+  } else {
+    state.detailRange = range;
+    state.detailDay = 0;
+    state.detailEndDay = 0;
+  }
+  state.detailCategory = category;
+  state.detailSubcategory = subcategory;
+  state.detailCategoryGroup = [...categoryGroup];
+  state.detailSearch = '';
+  state.expandedNoteId = null;
+  storeActiveDetailFilter();
+  syncTypeButtons();
+  syncDetailFilterLabel();
+  syncFilterSheet();
+  switchTab('page-detail');
+  finishDetailJump();
+}
+
+function renderStatCats(pane, list, type, range) {
   const isIncome = type === 'income';
   const box = pane.querySelector('.stat-cats');
   box.innerHTML = '';
@@ -5291,35 +5411,54 @@ function renderStatCats(pane, list, type) {
       <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
       <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
       <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
-    // 点图例跳到明细，并真正筛出这一分类或“其他”聚合里的成员分类
-    row.addEventListener('click', () => {
-        storeActiveDetailFilter();
-        state.detailType = isIncome ? 'income' : 'expense';
-        state.detailTypeManual = true;
-        prefs.setValue('detail-type', state.detailType);
-        if (state.statsRange === 'today') {
-          state.detailRange = 'day';
-          state.detailDay = dayKey(Date.now());
-        } else if (state.statsRange === 'day') {
-          state.detailRange = 'day';
-          state.detailDay = state.statsDay;
-          state.detailEndDay = state.statsEndDay || state.statsDay;
-        } else {
-          state.detailRange = state.statsRange;
-          state.detailDay = 0;
-        }
-        state.detailCategory = c.name;
-        state.detailCategoryGroup = c.isOther ? [...(c.members || [])] : [];
-        state.detailSearch = '';
-        state.expandedNoteId = null;
-        storeActiveDetailFilter();
-        syncTypeButtons();
-        syncDetailFilterLabel();
-        syncFilterSheet();
-        switchTab('page-detail');
-        finishDetailJump();
+    const children = c.isOther ? [] : statCategoryChildren(c);
+    const expandKey = statsCatExpansionKey(range, type, c.name);
+    const expanded = !!state.statsExpandedCats[expandKey];
+    if (children.length) {
+      row.classList.add('expandable');
+      row.classList.toggle('expanded', expanded);
+      row.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      row.innerHTML = `
+        <span class="stat-legend-dot" style="background: var(${colors[i % colors.length]})"></span>
+        <span class="stat-legend-toggle" aria-hidden="true">›</span>
+        <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
+        <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
+        <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
+      row.addEventListener('click', () => {
+        state.statsExpandedCats[expandKey] = !state.statsExpandedCats[expandKey];
+        renderStatCats(pane, list, type, range);
+        if (range === state.statsRange) syncStatsCarouselLayout(true);
       });
+    } else {
+      row.innerHTML = `
+        <span class="stat-legend-dot" style="background: var(${colors[i % colors.length]})"></span>
+        <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
+        <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
+        <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
+      row.addEventListener('click', () => {
+        jumpFromStats(range, c.name, isIncome, {
+          categoryGroup: c.isOther ? [...(c.members || [])] : [],
+        });
+      });
+    }
     legend.appendChild(row);
+    if (children.length && expanded) {
+      children.forEach((child) => {
+        const subRow = document.createElement('button');
+        subRow.type = 'button';
+        subRow.className = `stat-legend-row stat-legend-child${child.isUnassigned ? ' unassigned' : ''}`;
+        subRow.innerHTML = `
+          <span class="stat-legend-toggle stat-legend-child-mark" aria-hidden="true">↳</span>
+          <span class="stat-legend-name">${escapeHtml(child.name)}</span>
+          <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(child.amount)}</span>`;
+        subRow.addEventListener('click', () => {
+          jumpFromStats(range, c.name, isIncome, {
+            subcategory: child.isUnassigned ? NO_SUBCATEGORY_FILTER : child.name,
+          });
+        });
+        legend.appendChild(subRow);
+      });
+    }
   });
   box.appendChild(wrap);
 }
@@ -5586,6 +5725,180 @@ function registerServiceWorker() {
  */
 const BACKUP_APP = 'xiaoke-miaojia';
 const BACKUP_VERSION = 1;
+const BACKUP_META_KEY = 'miaojia-backup-meta-v1';
+let backupReminderTimer = 0;
+
+function defaultBackupMeta() {
+  return {
+    version: 1,
+    lastBackupAt: 0,
+    dirtyChanges: 0,
+    lastReminderAt: 0,
+    dismissedUntil: 0,
+  };
+}
+
+function readBackupMeta() {
+  const store = safeStorage();
+  if (!store) return defaultBackupMeta();
+  try {
+    const got = JSON.parse(store.getItem(BACKUP_META_KEY) || 'null');
+    if (!got || typeof got !== 'object') return defaultBackupMeta();
+    return {
+      version: 1,
+      lastBackupAt: Math.max(0, Number(got.lastBackupAt) || 0),
+      dirtyChanges: Math.max(0, Number(got.dirtyChanges) || 0),
+      lastReminderAt: Math.max(0, Number(got.lastReminderAt) || 0),
+      dismissedUntil: Math.max(0, Number(got.dismissedUntil) || 0),
+    };
+  } catch (e) {
+    return defaultBackupMeta();
+  }
+}
+
+function writeBackupMeta(meta) {
+  const store = safeStorage();
+  if (!store) return;
+  try { store.setItem(BACKUP_META_KEY, JSON.stringify(meta)); } catch (e) { /* 隐私模式忽略 */ }
+}
+
+function isBackupTrackedStore(store) {
+  return store === 'records' || store === 'notes' || store === 'categories';
+}
+
+function noteBackupMutation(store) {
+  if (!backupTrackingReady || !isBackupTrackedStore(store)) return;
+  const meta = readBackupMeta();
+  meta.dirtyChanges += 1;
+  writeBackupMeta(meta);
+  scheduleBackupReminderCheck();
+}
+
+function formatBackupMoment(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const day = d.getFullYear() === now.getFullYear()
+    ? `${d.getMonth() + 1}月${d.getDate()}日`
+    : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  return `${day} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function syncBackupSafetyUI(bills, notes) {
+  const el = $('#backup-status-state');
+  if (!el) return;
+  const meta = readBackupMeta();
+  const state = Core.backupReminderState({
+    lastBackupAt: meta.lastBackupAt,
+    dirtyChanges: meta.dirtyChanges,
+    recordCount: bills.length,
+    noteCount: notes.length,
+    lastReminderAt: meta.lastReminderAt,
+    dismissedUntil: meta.dismissedUntil,
+  });
+  let text = '尚未备份';
+  if (!state.entryCount) {
+    text = '暂无数据';
+  } else if (meta.lastBackupAt) {
+    text = `${formatBackupMoment(meta.lastBackupAt)} · ${meta.dirtyChanges ? `${meta.dirtyChanges} 条改动` : '已备份'}`;
+  } else if (state.needsBackup) {
+    text = '尚未备份 · 建议现在导出';
+  }
+  el.textContent = text;
+  el.classList.toggle('safety-warn', state.needsBackup);
+}
+
+async function markBackupCompleted(at = Date.now()) {
+  const meta = readBackupMeta();
+  meta.lastBackupAt = Math.max(0, Number(at) || Date.now());
+  meta.dirtyChanges = 0;
+  meta.lastReminderAt = 0;
+  meta.dismissedUntil = 0;
+  writeBackupMeta(meta);
+  try {
+    const [bills, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+    syncBackupSafetyUI(bills, notes);
+  } catch (e) { /* 页面可能正在退出，状态下一次进「我的」再刷新 */ }
+}
+
+function scheduleBackupReminderCheck(delay = 900) {
+  clearTimeout(backupReminderTimer);
+  backupReminderTimer = setTimeout(() => {
+    checkBackupReminder().catch((e) => console.warn('备份提醒检查失败', e));
+  }, delay);
+}
+
+async function checkBackupReminder() {
+  if (!backupTrackingReady) return;
+  const [bills, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+  const meta = readBackupMeta();
+  const state = Core.backupReminderState({
+    lastBackupAt: meta.lastBackupAt,
+    dirtyChanges: meta.dirtyChanges,
+    recordCount: bills.length,
+    noteCount: notes.length,
+    lastReminderAt: meta.lastReminderAt,
+    dismissedUntil: meta.dismissedUntil,
+  });
+  syncBackupSafetyUI(bills, notes);
+  if (!state.canRemind) return;
+  meta.lastReminderAt = Date.now();
+  writeBackupMeta(meta);
+  const text = state.reason === 'never'
+    ? `已经记录 ${state.entryCount} 条内容，但还没有备份过`
+    : state.reason === 'age'
+      ? `距离上次备份已 ${state.ageDays} 天`
+      : `上次备份后已有 ${meta.dirtyChanges} 条改动`;
+  showActionToast(`${text}，建议现在导出备份`, '去备份', async () => {
+    await exportBackup();
+  }, { duration: 8000 });
+}
+
+let persistentStorageState = 'checking';
+
+async function syncPersistentStorageState() {
+  const el = $('#persist-storage-state');
+  if (!el) return persistentStorageState;
+  if (!navigator.storage || typeof navigator.storage.persisted !== 'function') {
+    persistentStorageState = 'unsupported';
+    el.textContent = '当前浏览器不支持';
+    el.classList.add('safety-warn');
+    return persistentStorageState;
+  }
+  try {
+    persistentStorageState = await navigator.storage.persisted() ? 'persisted' : 'available';
+    el.textContent = persistentStorageState === 'persisted' ? '已开启' : '点此申请';
+    el.classList.toggle('safety-warn', persistentStorageState !== 'persisted');
+  } catch (e) {
+    persistentStorageState = 'unknown';
+    el.textContent = '暂时无法确认';
+    el.classList.add('safety-warn');
+  }
+  return persistentStorageState;
+}
+
+async function requestPersistentStorage() {
+  const state = await syncPersistentStorageState();
+  if (state === 'persisted') {
+    showActionToast('浏览器已承诺尽量保留这份本机数据', '知道了', null, { hideAction: true, duration: 4000 });
+    return;
+  }
+  if (state === 'unsupported') {
+    showActionToast('当前浏览器不支持持久存储，请定期导出备份', '知道了', null, { hideAction: true, duration: 5000 });
+    return;
+  }
+  if (!navigator.storage || typeof navigator.storage.persist !== 'function') {
+    showActionToast('当前浏览器无法申请持久存储，请定期导出备份', '知道了', null, { hideAction: true, duration: 5000 });
+    return;
+  }
+  let granted = false;
+  try { granted = await navigator.storage.persist(); } catch (e) { granted = false; }
+  await syncPersistentStorageState();
+  showActionToast(granted
+    ? '已开启持久存储；清网站数据或换设备前仍要导出备份'
+    : '浏览器没有授予持久存储；不影响使用，请定期导出备份',
+  '知道了', null, { hideAction: true, duration: 6000 });
+}
 
 function backupStamp() {
   const d = new Date();
@@ -5614,8 +5927,24 @@ async function collectBackup() {
 
 /* 存文件。优先用系统的「另存为」让用户自己选位置；
  * 浏览器不支持（Safari / Firefox / file:// 下可能被拒）就退回普通下载。
- * 返回 'saved' | 'downloaded' | 'cancel'。 */
+ * 返回 'shared' | 'saved' | 'downloaded' | 'cancel'。 */
 async function saveFile(filename, mime, ext, description, text) {
+  if (isTouchDevice()
+      && typeof File === 'function'
+      && typeof navigator.share === 'function'
+      && typeof navigator.canShare === 'function') {
+    try {
+      const file = new File([text], filename, { type: mime });
+      const payload = { title: '小可秒记备份', files: [file] };
+      if (navigator.canShare(payload)) {
+        await navigator.share(payload);
+        return 'shared';
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return 'cancel';
+      console.warn('系统分享不可用，改用保存文件', err);
+    }
+  }
   if (typeof window !== 'undefined' && window.showSaveFilePicker) {
     try {
       const handle = await window.showSaveFilePicker({
@@ -5706,7 +6035,9 @@ async function exportCsv() {
     const payload = await collectBackup();
     const got = await saveFile(`miaojia-${backupStamp()}.csv`, 'text/csv', '.csv', '表格（CSV）', buildCsv(payload));
     if (got === 'cancel') return;
-    showUndo(got === 'saved' ? '已保存表格' : '已导出表格，请留意浏览器的下载', null, { noUndo: true });
+    showUndo(got === 'shared'
+      ? '已分享表格文件'
+      : got === 'saved' ? '已保存表格' : '已导出表格，请留意浏览器的下载', null, { noUndo: true });
   } catch (err) {
     console.error('导出表格失败', err);
     showFatal('导出表格失败：' + errDetail(err));
@@ -5719,9 +6050,12 @@ async function exportBackup() {
     const got = await saveFile(`miaojia-backup-${backupStamp()}.json`, 'application/json', '.json', '备份（JSON）',
       JSON.stringify(payload, null, 2));
     if (got === 'cancel') return;
+    await markBackupCompleted();
     showUndo(got === 'saved'
       ? `已保存备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记）`
-      : `已导出备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记），请留意浏览器的下载`,
+      : got === 'shared'
+        ? `已分享备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记）`
+        : `已导出备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记），请留意浏览器的下载`,
       null, { noUndo: true });
   } catch (err) {
     console.error('导出失败', err);
@@ -5756,6 +6090,7 @@ async function importBackup(file) {
 
   // 覆盖前先留一份现在的数据，导入出问题能退回去
   const before = await collectBackup();
+  const metaBefore = readBackupMeta();
 
   try {
     const stores = ['records', 'notes', 'pending', 'categories'];
@@ -5774,8 +6109,12 @@ async function importBackup(file) {
     await renderDetail();
     await renderMine();
     syncSortButtons();
+    await markBackupCompleted(Date.parse(payload.exportedAt) || Date.now());
     showUndo('已导入备份', async () => {
       await restoreBackup(before);
+      writeBackupMeta(metaBefore);
+      const [bills, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+      syncBackupSafetyUI(bills, notes);
     });
   } catch (err) {
     console.error('导入失败', err);
@@ -5808,6 +6147,8 @@ async function renderMine() {
   await renderCategories(); // 这里会先把分类读进来，再算数量
   $('#mine-cat-summary').textContent =
     `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
+  syncBackupSafetyUI(bills, notes);
+  await syncPersistentStorageState();
 }
 
 // 分类管理在本页展开 / 收起（不做二级页，省得还要从左上角返回）
@@ -5896,6 +6237,7 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     });
 
     // 「我的」页：数据备份
+    $('#persist-storage-btn').addEventListener('click', requestPersistentStorage);
     $('#export-btn').addEventListener('click', exportBackup);
     $('#export-csv-btn').addEventListener('click', exportCsv);
     $('#import-btn').addEventListener('click', () => $('#import-file').click());
@@ -5953,6 +6295,8 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     syncTypeButtons();
     syncDetailFilterLabel();
     syncFilterSheet();
+    backupTrackingReady = true;
+    scheduleBackupReminderCheck(1400);
     clearTimeout(window.__mjBootSlowTimer);
     const minSplashMs = 650;
     const elapsed = performance.now() - (Number(window.__mjBootStartedAt) || performance.now());
