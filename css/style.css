@@ -2715,7 +2715,7 @@ body.kb-open {
   align-items: center;
   gap: 7px;
   width: 100%;
-  padding: 5px 0;
+  padding: 5px 4px;
   border: none;
   background: none;
   font-family: inherit;
@@ -2724,15 +2724,17 @@ body.kb-open {
 }
 .stat-legend-row:active { background: var(--sink-soft); }
 .stat-legend-row.expandable {
-  padding-right: 4px;
   border-radius: 8px;
 }
 .stat-legend-row.expandable.expanded {
   background: var(--sink-soft);
 }
 .stat-legend-toggle {
-  width: 10px;
-  flex-shrink: 0;
+  width: 12px;
+  flex: 0 0 12px;
+  min-width: 0;
+  max-width: 12px;
+  overflow: hidden;
   color: var(--text-2);
   font-size: 15px;
   line-height: 1;
@@ -2765,10 +2767,11 @@ body.kb-open {
   color: var(--text-2);
 }
 .stat-legend-amount {
-  flex-shrink: 0;
+  flex: 0 0 72px;
   font-size: var(--fs-12);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 .stat-legend-amount.income { color: var(--success); }
 .stat-legend-row.other {
@@ -3101,6 +3104,64 @@ body.kb-open {
 .setting-value.safety-warn {
   color: var(--brand);
   font-weight: 600;
+}
+.setting-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: var(--r-pill);
+  background: var(--sink);
+  box-shadow: inset 0 0 0 1px rgba(197, 174, 166, 0.34);
+  transition: background 0.18s ease;
+}
+.setting-switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #FFFDFC;
+  box-shadow: 0 1px 4px rgba(74, 48, 44, 0.18);
+  transition: transform 0.18s ease;
+}
+#notify-btn[aria-checked="true"] .setting-switch {
+  background: var(--mint-fg);
+}
+#notify-btn[aria-checked="true"] .setting-switch i {
+  transform: translateX(16px);
+}
+#notify-btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+#test-remind-btn:disabled {
+  cursor: wait;
+  opacity: 0.68;
+}
+.backup-status-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -2px 4px 8px;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+}
+.backup-status-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--mint-fg);
+}
+.backup-status-note.safety-warn {
+  color: var(--brand);
+  font-weight: 600;
+}
+.backup-status-note.safety-warn .backup-status-dot {
+  background: var(--brand);
 }
 /* 可点进下一层的行，右边给一个箭头，让人知道点得进去 */
 .setting-row .chev {

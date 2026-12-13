@@ -722,7 +722,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v154';
+const BUILD_VERSION = 'v155';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -5420,8 +5420,8 @@ function renderStatCats(pane, list, type, range) {
       row.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       row.innerHTML = `
         <span class="stat-legend-dot" style="background: var(${colors[i % colors.length]})"></span>
-        <span class="stat-legend-toggle" aria-hidden="true">›</span>
         <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
+        <span class="stat-legend-toggle" aria-hidden="true">›</span>
         <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
         <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
       row.addEventListener('click', () => {
@@ -5433,6 +5433,7 @@ function renderStatCats(pane, list, type, range) {
       row.innerHTML = `
         <span class="stat-legend-dot" style="background: var(${colors[i % colors.length]})"></span>
         <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
+        <span class="stat-legend-toggle stat-legend-toggle-placeholder" aria-hidden="true"></span>
         <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
         <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
       row.addEventListener('click', () => {
@@ -5593,8 +5594,19 @@ function renderRemindBanner() {
   el.classList.remove('hidden');
 }
 
+function notifyPreferenceEnabled() {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  const value = prefs.getValue('notify', '');
+  if (!value) {
+    // 兼容旧版：以前只要给了浏览器权限就会发系统通知。
+    prefs.setNotify(true);
+    return true;
+  }
+  return value === 'on';
+}
+
 function notifySystem(items) {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  if (!notifyPreferenceEnabled()) return;
   items.forEach((n) => {
     try {
       new Notification('小可秒记 · 提醒', {
@@ -5648,10 +5660,79 @@ $('#remind-goto').addEventListener('click', () => {
 
 function syncNotifyState() {
   const el = $('#notify-state');
-  if (!el) return;
-  if (typeof Notification === 'undefined') { el.textContent = '这个浏览器不支持'; return; }
-  el.textContent = Notification.permission === 'granted' ? '已开启'
-    : Notification.permission === 'denied' ? '已被拒绝，要去浏览器设置里改' : '点一下开启';
+  const btn = $('#notify-btn');
+  if (!el || !btn) return;
+  let enabled = false;
+  let disabled = false;
+  if (typeof Notification === 'undefined') {
+    el.textContent = '浏览器不支持';
+    disabled = true;
+  } else if (Notification.permission === 'denied') {
+    el.textContent = '浏览器已拒绝';
+    disabled = true;
+  } else if (Notification.permission === 'granted') {
+    enabled = notifyPreferenceEnabled();
+    el.textContent = enabled ? '已开启' : '已关闭';
+  } else {
+    el.textContent = '未开启';
+  }
+  btn.setAttribute('aria-checked', enabled ? 'true' : 'false');
+  btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+}
+
+async function toggleSystemNotifications() {
+  if (typeof Notification === 'undefined') {
+    showActionToast('当前浏览器不支持系统通知', '知道了', null, { hideAction: true, duration: 4000 });
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    showActionToast('系统通知已被浏览器拒绝，请到浏览器的网站设置里修改', '知道了', null, { hideAction: true, duration: 6000 });
+    return;
+  }
+  if (Notification.permission !== 'granted') {
+    try {
+      const permission = await Notification.requestPermission();
+      prefs.setNotify(permission === 'granted');
+      syncNotifyState();
+      showActionToast(permission === 'granted'
+        ? '系统通知已开启；页面打开时还会显示应用内提醒'
+        : '没有获得通知权限，应用内提醒仍然正常显示',
+      '知道了', null, { hideAction: true, duration: 5000 });
+    } catch (err) {
+      console.warn('申请通知权限失败', err);
+      showActionToast('申请系统通知权限失败，应用内提醒不受影响', '知道了', null, { hideAction: true, duration: 5000 });
+    }
+    return;
+  }
+  const next = !notifyPreferenceEnabled();
+  prefs.setNotify(next);
+  syncNotifyState();
+  showActionToast(next ? '系统通知已开启' : '系统通知已关闭，应用内提醒仍会显示', null, null, {
+    hideAction: true,
+    duration: 3000,
+  });
+}
+
+let testReminderPending = false;
+
+function syncTestReminderState() {
+  const btn = $('#test-remind-btn');
+  const stateEl = $('#test-remind-state');
+  if (!btn || !stateEl) return;
+  btn.disabled = testReminderPending;
+  stateEl.textContent = testReminderPending ? '已安排，等待中…' : '10 秒后弹一条';
+}
+
+function scheduleTestReminder() {
+  if (testReminderPending) return;
+  testReminderPending = true;
+  syncTestReminderState();
+  showUndo('10 秒后会弹一条测试提醒', null, { noUndo: true });
+  setTimeout(() => {
+    testReminderPending = false;
+    syncTestReminderState();
+    showRemindBanner([{ id: 0, text: '这是一条测试提醒', remark: '' }]);
+  }, 10000);
 }
 
 /* ---------- 9.26 键盘遮挡 & Service Worker ---------- */
@@ -5786,7 +5867,8 @@ function formatBackupMoment(ts) {
 
 function syncBackupSafetyUI(bills, notes) {
   const el = $('#backup-status-state');
-  if (!el) return;
+  const note = $('#backup-status-note');
+  if (!el || !note) return;
   const meta = readBackupMeta();
   const state = Core.backupReminderState({
     lastBackupAt: meta.lastBackupAt,
@@ -5798,14 +5880,14 @@ function syncBackupSafetyUI(bills, notes) {
   });
   let text = '尚未备份';
   if (!state.entryCount) {
-    text = '暂无数据';
+    text = '暂无记录，暂时不需要备份';
   } else if (meta.lastBackupAt) {
-    text = `${formatBackupMoment(meta.lastBackupAt)} · ${meta.dirtyChanges ? `${meta.dirtyChanges} 条改动` : '已备份'}`;
+    text = `上次备份：${formatBackupMoment(meta.lastBackupAt)}${meta.dirtyChanges ? ` · ${meta.dirtyChanges} 条新改动` : ''}`;
   } else if (state.needsBackup) {
     text = '尚未备份 · 建议现在导出';
   }
   el.textContent = text;
-  el.classList.toggle('safety-warn', state.needsBackup);
+  note.classList.toggle('safety-warn', state.needsBackup);
 }
 
 async function markBackupCompleted(at = Date.now()) {
@@ -5854,50 +5936,15 @@ async function checkBackupReminder() {
   }, { duration: 8000 });
 }
 
-let persistentStorageState = 'checking';
-
-async function syncPersistentStorageState() {
-  const el = $('#persist-storage-state');
-  if (!el) return persistentStorageState;
-  if (!navigator.storage || typeof navigator.storage.persisted !== 'function') {
-    persistentStorageState = 'unsupported';
-    el.textContent = '当前浏览器不支持';
-    el.classList.add('safety-warn');
-    return persistentStorageState;
-  }
+async function ensurePersistentStorage() {
+  if (!navigator.storage
+      || typeof navigator.storage.persisted !== 'function'
+      || typeof navigator.storage.persist !== 'function') return;
   try {
-    persistentStorageState = await navigator.storage.persisted() ? 'persisted' : 'available';
-    el.textContent = persistentStorageState === 'persisted' ? '已开启' : '点此申请';
-    el.classList.toggle('safety-warn', persistentStorageState !== 'persisted');
+    if (!(await navigator.storage.persisted())) await navigator.storage.persist();
   } catch (e) {
-    persistentStorageState = 'unknown';
-    el.textContent = '暂时无法确认';
-    el.classList.add('safety-warn');
+    // 浏览器拒绝或不支持时静默继续；真正的数据保障仍是导出备份。
   }
-  return persistentStorageState;
-}
-
-async function requestPersistentStorage() {
-  const state = await syncPersistentStorageState();
-  if (state === 'persisted') {
-    showActionToast('浏览器已承诺尽量保留这份本机数据', '知道了', null, { hideAction: true, duration: 4000 });
-    return;
-  }
-  if (state === 'unsupported') {
-    showActionToast('当前浏览器不支持持久存储，请定期导出备份', '知道了', null, { hideAction: true, duration: 5000 });
-    return;
-  }
-  if (!navigator.storage || typeof navigator.storage.persist !== 'function') {
-    showActionToast('当前浏览器无法申请持久存储，请定期导出备份', '知道了', null, { hideAction: true, duration: 5000 });
-    return;
-  }
-  let granted = false;
-  try { granted = await navigator.storage.persist(); } catch (e) { granted = false; }
-  await syncPersistentStorageState();
-  showActionToast(granted
-    ? '已开启持久存储；清网站数据或换设备前仍要导出备份'
-    : '浏览器没有授予持久存储；不影响使用，请定期导出备份',
-  '知道了', null, { hideAction: true, duration: 6000 });
 }
 
 function backupStamp() {
@@ -6148,7 +6195,6 @@ async function renderMine() {
   $('#mine-cat-summary').textContent =
     `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
   syncBackupSafetyUI(bills, notes);
-  await syncPersistentStorageState();
 }
 
 // 分类管理在本页展开 / 收起（不做二级页，省得还要从左上角返回）
@@ -6237,7 +6283,6 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     });
 
     // 「我的」页：数据备份
-    $('#persist-storage-btn').addEventListener('click', requestPersistentStorage);
     $('#export-btn').addEventListener('click', exportBackup);
     $('#export-csv-btn').addEventListener('click', exportCsv);
     $('#import-btn').addEventListener('click', () => $('#import-file').click());
@@ -6248,24 +6293,10 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     });
 
     // 「我的」页：提醒
-    $('#notify-btn').addEventListener('click', async () => {
-      if (typeof Notification === 'undefined') { alert('这个浏览器不支持系统通知'); return; }
-      if (Notification.permission === 'granted') return;
-      try {
-        const p = await Notification.requestPermission();
-        syncNotifyState();
-        if (p !== 'granted') {
-          alert('没有拿到通知权限。不影响页面里的提醒，只是切到别的标签时看不到系统通知。');
-        }
-      } catch (err) {
-        console.warn('申请通知权限失败', err);
-      }
-    });
-    $('#test-remind-btn').addEventListener('click', () => {
-      setTimeout(() => showRemindBanner([{ id: 0, text: '这是一条测试提醒', remark: '' }]), 10000);
-      showUndo('10 秒后会弹一条测试提醒', null, { noUndo: true });
-    });
+    $('#notify-btn').addEventListener('click', toggleSystemNotifications);
+    $('#test-remind-btn').addEventListener('click', scheduleTestReminder);
     syncNotifyState();
+    syncTestReminderState();
 
     // 首次进入先把明细页渲染一遍（角标、我的页条数都靠它初始化）
     await renderDetail();
@@ -6296,6 +6327,7 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     syncDetailFilterLabel();
     syncFilterSheet();
     backupTrackingReady = true;
+    ensurePersistentStorage().catch(() => {});
     scheduleBackupReminderCheck(1400);
     clearTimeout(window.__mjBootSlowTimer);
     const minSplashMs = 650;
