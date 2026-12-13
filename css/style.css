@@ -2799,18 +2799,84 @@ body.kb-open {
   transform: none;
 }
 
-/* 手机宽度下图和图例上下排：
-   并排时固定比例 / 金额列会把父分类名称挤到几乎不可见。 */
+/* 手机宽度保持左右布局，但缩小圆环、间距和金额列，
+   给父分类名称保留足够宽度。 */
 @media (max-width: 460px) {
   .stat-item { padding: 0 8px; }
   .stat-item-value { font-size: 18px; }
   .stat-chart {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
+    gap: 10px;
+    padding: 12px;
   }
   .stat-donut {
+    width: 92px;
+    height: 92px;
     align-self: center;
+  }
+  .stat-donut-hole {
+    inset: 20px;
+  }
+  .stat-donut-hole b {
+    max-width: 56px;
+    font-size: 14px;
+  }
+  .stat-legend-row {
+    gap: 5px;
+    padding: 4px 0;
+  }
+  .stat-legend-name {
+    font-size: var(--fs-11);
+  }
+  .stat-legend-toggle {
+    width: 10px;
+    flex-basis: 10px;
+    max-width: 10px;
+  }
+  .stat-legend-ratio {
+    width: 28px;
+  }
+  .stat-legend-amount {
+    flex-basis: 62px;
+    font-size: var(--fs-11);
+  }
+}
+
+@media (max-width: 340px) {
+  .stat-chart {
+    gap: 8px;
+    padding: 10px;
+  }
+  .stat-donut {
+    width: 78px;
+    height: 78px;
+  }
+  .stat-donut-hole {
+    inset: 17px;
+  }
+  .stat-donut-hole b {
+    max-width: 46px;
+    font-size: 12px;
+  }
+  .stat-legend-row {
+    gap: 3px;
+  }
+  .stat-legend-dot {
+    width: 6px;
+    height: 6px;
+  }
+  .stat-legend-toggle {
+    width: 8px;
+    flex-basis: 8px;
+    max-width: 8px;
+    font-size: 12px;
+  }
+  .stat-legend-ratio {
+    width: 22px;
+    font-size: 10px;
+  }
+  .stat-legend-amount {
+    flex-basis: 50px;
+    font-size: 10px;
   }
 }
 
