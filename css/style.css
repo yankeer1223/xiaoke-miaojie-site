@@ -2805,7 +2805,7 @@ body.kb-open {
   .stat-item { padding: 0 8px; }
   .stat-item-value { font-size: 18px; }
   .stat-chart {
-    gap: 10px;
+    gap: 16px;
     padding: 12px;
   }
   .stat-donut {
@@ -2818,7 +2818,7 @@ body.kb-open {
   }
   .stat-donut-hole b {
     max-width: 56px;
-    font-size: 14px;
+    font-size: 13px;
   }
   .stat-legend-row {
     gap: 5px;
@@ -2843,7 +2843,7 @@ body.kb-open {
 
 @media (max-width: 340px) {
   .stat-chart {
-    gap: 8px;
+    gap: 10px;
     padding: 10px;
   }
   .stat-donut {
@@ -2855,7 +2855,7 @@ body.kb-open {
   }
   .stat-donut-hole b {
     max-width: 46px;
-    font-size: 12px;
+    font-size: 11px;
   }
   .stat-legend-row {
     gap: 3px;
