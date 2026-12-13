@@ -2799,8 +2799,9 @@ body.kb-open {
   transform: none;
 }
 
-/* 320px 级窄屏：图和图例上下排，避免图例被挤成一条线 */
-@media (max-width: 360px) {
+/* 手机宽度下图和图例上下排：
+   并排时固定比例 / 金额列会把父分类名称挤到几乎不可见。 */
+@media (max-width: 460px) {
   .stat-item { padding: 0 8px; }
   .stat-item-value { font-size: 18px; }
   .stat-chart {
