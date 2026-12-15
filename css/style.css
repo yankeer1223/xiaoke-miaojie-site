@@ -2676,7 +2676,7 @@ body.kb-open {
 }
 
 /* ===== 通用 CSV 导入 ===== */
-.csv-import-box { max-width: 480px; }
+.csv-import-box { max-width: 430px; }
 .csv-import-file {
   color: var(--text-2);
   font-size: var(--fs-12);
@@ -2699,10 +2699,12 @@ body.kb-open {
 }
 .csv-section-sub {
   margin-top: 2px;
+  margin-bottom: 8px;
   color: var(--text-2);
   font-size: var(--fs-11);
   line-height: 1.45;
 }
+.csv-map-title { margin-top: 14px; }
 .csv-summary-title { margin: 14px 0 6px; }
 .csv-preview-head { margin-top: 14px; }
 .csv-preview-title-row {
@@ -2730,29 +2732,86 @@ body.kb-open {
   font-size: var(--fs-12);
 }
 .csv-map-table th {
-  padding: 7px 10px;
+  padding: 7px;
   border-bottom: 1px solid var(--line);
   background: var(--sink-soft);
   color: var(--text-2);
   font-size: var(--fs-11);
   font-weight: 500;
   text-align: left;
+  vertical-align: bottom;
+  line-height: 1.35;
+  white-space: normal;
 }
-.csv-map-table th:nth-child(1) { width: 30%; }
-.csv-map-table th:nth-child(2) { width: 29%; }
-.csv-map-table th:nth-child(3) { width: 41%; }
+.csv-map-table th:nth-child(1) { width: 32%; }
+.csv-map-table th:nth-child(2) { width: 36%; }
+.csv-map-table th:nth-child(3) { width: 32%; }
 .csv-map-table td {
-  padding: 8px 10px;
+  padding: 7px 8px;
   border-bottom: 1px solid rgba(226, 202, 194, 0.62);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  vertical-align: top;
+  vertical-align: middle;
 }
 .csv-map-table td:nth-child(1) { font-weight: 500; }
 .csv-map-table td:nth-child(2),
 .csv-map-table td:nth-child(3) { color: var(--text-2); }
+.csv-map-table td:nth-child(2) {
+  padding: 5px 5px;
+  overflow: visible;
+}
 .csv-map-table tr:last-child td { border-bottom: none; }
+.csv-map-cell-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 7px 5px 9px;
+  border: 1px solid rgba(166, 61, 94, 0.25);
+  border-radius: 10px;
+  background: var(--brand-tint);
+  color: var(--brand);
+  font: inherit;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.csv-map-cell-btn:active { background: rgba(242, 177, 192, 0.34); }
+.csv-map-cell-btn.muted {
+  border-color: var(--line);
+  background: var(--sink-soft);
+  color: var(--text-2);
+}
+.csv-map-cell-btn.invalid {
+  border-color: rgba(201, 76, 78, 0.34);
+  background: rgba(201, 76, 78, 0.08);
+  color: var(--danger);
+}
+.csv-map-cell-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-map-cell-chev {
+  flex-shrink: 0;
+  color: currentColor;
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0.72;
+}
+.csv-map-subrow td:first-child {
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  white-space: normal;
+  line-height: 1.35;
+}
+.csv-map-subrow td:nth-child(3) { white-space: normal; }
 .csv-mapping-toggle {
   display: inline-flex;
   align-items: center;
@@ -2924,13 +2983,93 @@ body.kb-open {
   color: var(--text-2);
   font-size: var(--fs-12);
 }
+
+/* CSV 字段选择：沿用应用底部抽屉，避免手机原生 select 的突兀样式 */
+.csv-pick-sheet { z-index: 150; }
+.csv-pick-box {
+  display: flex;
+  flex-direction: column;
+  max-height: 84vh;
+  overflow: hidden;
+  padding: 10px 10px calc(10px + env(safe-area-inset-bottom));
+}
+.csv-pick-sub {
+  padding: 0 12px 8px;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+}
+.csv-pick-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 4px;
+}
+.csv-pick-section {
+  padding: 9px 8px 4px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  font-weight: 500;
+}
+.csv-pick-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-14);
+  text-align: left;
+  cursor: pointer;
+}
+.csv-pick-option + .csv-pick-option { margin-top: 2px; }
+.csv-pick-option:active { background: var(--sink-soft); }
+.csv-pick-option.selected {
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-weight: 500;
+}
+.csv-pick-option-main {
+  min-width: 0;
+}
+.csv-pick-option-main b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: inherit;
+}
+.csv-pick-option-main small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  font-weight: 400;
+}
+.csv-pick-option.selected small {
+  color: inherit;
+  opacity: 0.72;
+}
+.csv-pick-check {
+  flex-shrink: 0;
+  color: var(--brand);
+  font-size: 16px;
+}
+.csv-pick-box .sheet-foot { flex-shrink: 0; }
 @media (max-width: 360px) {
   .csv-section-sub { font-size: 10.5px; }
-  .csv-map-row {
-    grid-template-columns: 78px minmax(0, 1fr);
-    gap: 7px;
-  }
-  .csv-type-value-row { grid-template-columns: minmax(0, 1fr) 108px; }
+  .csv-map-table { font-size: 11px; }
+  .csv-map-table th { padding: 6px 6px; }
+  .csv-map-table td { padding: 6px 6px; }
+  .csv-map-table td:nth-child(2) { padding: 4px 4px; }
+  .csv-map-cell-btn { padding: 4px 5px 4px 7px; font-size: 11px; }
 }
 
 /* ===== 分类管理：记账 / 顺手记 两组 ===== */
