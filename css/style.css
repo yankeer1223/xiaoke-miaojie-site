@@ -2497,6 +2497,158 @@ body.kb-open {
   gap: 10px;
   margin-top: 16px;
 }
+.budget-modal-box { max-width: 410px; }
+.budget-input-row,
+.budget-cat-money {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.budget-input-row > span,
+.budget-cat-money > i {
+  color: var(--text-2);
+  font-style: normal;
+  font-size: var(--fs-14);
+}
+.budget-input-row .text-input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.budget-cat-inputs {
+  max-height: 250px;
+  overflow-y: auto;
+  margin: 0 -4px;
+  padding: 0 4px 2px;
+}
+.budget-cat-input-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+}
+.budget-cat-input-row + .budget-cat-input-row { border-top: 1px solid var(--line); }
+.budget-cat-input-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-14);
+}
+.budget-cat-money {
+  width: 132px;
+  flex-shrink: 0;
+}
+.budget-cat-input {
+  min-width: 0;
+  width: 100%;
+  padding-left: 8px;
+  padding-right: 8px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.budget-cat-empty {
+  padding: 16px 0;
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  text-align: center;
+}
+.budget-sum-hint {
+  min-height: 19px;
+  margin-top: 6px;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  text-align: right;
+}
+.budget-sum-hint.warn { color: var(--brand); font-weight: 600; }
+.budget-reminder-box {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--sink-soft);
+}
+.budget-reminder-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+.budget-reminder-toggle b { display: block; font-size: var(--fs-14); }
+.budget-reminder-toggle small {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  line-height: 1.45;
+}
+.budget-reminder-toggle[aria-checked="true"] .setting-switch { background: var(--mint-fg); }
+.budget-reminder-toggle[aria-checked="true"] .setting-switch i { transform: translateX(16px); }
+.budget-node-editor {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.budget-node-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-height: 30px;
+}
+.budget-node-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid rgba(166, 61, 94, 0.22);
+  border-radius: var(--r-pill);
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-family: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+}
+.budget-node-chip b { font-size: 15px; font-weight: 400; line-height: 1; }
+.budget-node-empty { color: var(--text-2); font-size: var(--fs-12); }
+.budget-node-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.budget-node-add input {
+  width: 64px;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  font: inherit;
+  font-size: var(--fs-13);
+  text-align: right;
+}
+.budget-node-add > span { color: var(--text-2); font-size: var(--fs-13); }
+.budget-node-add .mini-btn {
+  min-height: 34px;
+  margin-left: auto;
+  padding: 5px 10px;
+  font-size: var(--fs-12);
+}
+.budget-node-hint {
+  margin-top: 7px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  line-height: 1.5;
+}
 /* ===== 分类管理：记账 / 顺手记 两组 ===== */
 .cat-group {
   margin-bottom: 18px;
@@ -2661,6 +2813,109 @@ body.kb-open {
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
+.stat-budget-section { margin-top: 12px; }
+.stat-budget-empty,
+.stat-budget-card {
+  background: var(--card);
+  border: 1px solid rgba(226, 202, 194, 0.78);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+}
+.stat-budget-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+.stat-budget-card { padding: 15px; }
+.stat-budget-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.stat-budget-title { font-size: var(--fs-14); font-weight: 600; }
+.stat-budget-sub {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+}
+.budget-edit-btn {
+  min-height: 32px;
+  padding: 5px 11px;
+  border: 1px solid rgba(166, 61, 94, 0.24);
+  border-radius: var(--r-pill);
+  background: var(--brand-tint);
+  color: var(--brand);
+  font: inherit;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  cursor: pointer;
+}
+.budget-total-progress {
+  padding: 11px 12px;
+  border-radius: var(--r-md);
+  background: var(--sink-soft);
+}
+.budget-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--fs-13);
+}
+.budget-progress-head b {
+  font-size: var(--fs-13);
+  font-variant-numeric: tabular-nums;
+}
+.budget-progress-track {
+  height: 7px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: rgba(225, 207, 200, 0.55);
+}
+.budget-progress-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--mint-fg);
+  transition: width 0.2s ease;
+}
+.budget-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 7px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+}
+.budget-progress-meta strong { color: inherit; font-weight: 600; }
+.level-warn .budget-progress-head b,
+.level-warn .budget-progress-meta strong { color: #A56A18; }
+.level-warn .budget-progress-track i { background: #EDA94B; }
+.level-over .budget-progress-head b,
+.level-over .budget-progress-meta strong { color: var(--danger); }
+.level-over .budget-progress-track i { background: var(--danger); }
+.budget-cat-progress-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.budget-cat-progress {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: rgba(255, 253, 251, 0.7);
+}
+.budget-cat-progress .budget-progress-track { height: 5px; margin-top: 6px; }
+.budget-cat-progress .budget-progress-meta { margin-top: 5px; }
 /* 支出 / 收入 / 结余三项同权：字号一致，只靠颜色和分隔线区分 */
 .stat-summary {
   display: grid;
@@ -3647,6 +3902,31 @@ body.kb-open {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.budget-preview {
+  min-height: 30px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--sink-soft);
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  line-height: 1.5;
+  text-align: right;
+}
+.budget-preview.hidden { display: none; }
+.budget-preview-placeholder {
+  color: var(--text-2);
+  opacity: 0.78;
+}
+.budget-preview.level-warn {
+  background: rgba(244, 194, 113, 0.16);
+  color: #9B641C;
+}
+.budget-preview.level-over {
+  background: rgba(201, 76, 78, 0.1);
+  color: var(--danger);
+  font-weight: 600;
 }
 .keypad {
   display: grid;

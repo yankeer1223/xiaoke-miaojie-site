@@ -393,7 +393,7 @@ async function unlearnKeyword(learned) {
 // pending 是旧版「待分类」用的表。概念取消了，表留着不动——
 // 删表要升版本，而版本升级事务一旦卡住就是"页面全空"，代价太大。启动时会把里面的条目并进 records。
 const DB_NAME = 'xiaoke-miaojia';
-const STORES = ['records', 'notes', 'pending', 'categories'];
+const STORES = ['records', 'notes', 'pending', 'categories', 'budgets'];
 
 /* 打开数据库。
  *
@@ -632,6 +632,8 @@ const state = {
   cardShape: null,
   recordGroup: 'expense', // 记录页子 tab：'expense' | 'income' | 'notes'
   amountExpr: '',       // 自绘键盘正在输入的金额表达式（如 32+18）
+  budgetPreviewContext: null, // 支出卡当前月的预算上下文（打开卡片时读取一次）
+  budgetPreviewToken: 0,
   newSubcatCandidate: '', // 备注可新建的子分类名称；空 = 当前没有候选
   useNewSubcategory: false, // 用户是否主动点了「设为子分类」
   noteChecklist: false, // 顺手记卡是不是在【清单模式】
@@ -723,7 +725,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v161';
+const BUILD_VERSION = 'v162';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -766,6 +768,8 @@ function closeCard() {
   state.cardKind = null;
   state.cardShape = null;
   state.selectedCat = null;
+  state.budgetPreviewContext = null;
+  state.budgetPreviewToken += 1;
   state.newSubcatCandidate = '';
   state.useNewSubcategory = false;
   syncTagChips();
@@ -806,6 +810,13 @@ function clearCardFields(shape) {
   const r = $('#exp-remark');
   if (a) a.value = '';
   if (r) r.value = '';
+  state.budgetPreviewContext = null;
+  state.budgetPreviewToken += 1;
+  const bp = $('#budget-preview');
+  if (bp) {
+    bp.classList.add('hidden');
+    bp.textContent = '';
+  }
   state.newSubcatCandidate = '';
   state.useNewSubcategory = false;
   syncNewSubcatAction();
@@ -906,6 +917,7 @@ function updateCkProgress(headSel, items) {
 function renderAmountView() {
   const view = $('#amount-view');
   if (view) view.textContent = state.amountExpr || '0';
+  renderBudgetPreview();
 }
 
 /** 算表达式的值：只允许数字、小数点、加减号（**不用 eval**） */
@@ -920,6 +932,90 @@ function evalAmountExpr(expr) {
     sum += n;
   }
   return sum;
+}
+
+function budgetPreviewLine(label, metric) {
+  if (!metric) return '';
+  if (metric.over > 0) {
+    return `${label}已用${metric.percent}%｜超¥${fmtAmount(metric.over)}`;
+  }
+  return `${label}已用${metric.percent}%｜剩¥${fmtAmount(metric.remaining)}`;
+}
+
+function renderBudgetPreview() {
+  const el = $('#budget-preview');
+  if (!el) return;
+  const context = state.budgetPreviewContext;
+  if (!context) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  const expr = state.amountExpr || '';
+  const amount = expr ? evalAmountExpr(expr) : NaN;
+  if (!expr || !Number.isFinite(amount) || amount < 0) {
+    el.className = 'budget-preview budget-preview-placeholder';
+    el.textContent = '输入金额后查看预算剩余';
+    return;
+  }
+  const parts = [];
+  const totalAfter = context.total
+    ? Core.budgetMetric(context.total.spent + amount, context.total.budget)
+    : null;
+  const categoryAfter = context.category
+    ? Core.budgetMetric(context.category.spent + amount, context.category.budget)
+    : null;
+  if (totalAfter) parts.push(budgetPreviewLine('总预算', totalAfter));
+  if (categoryAfter) parts.push(budgetPreviewLine(context.category.name, categoryAfter));
+  const level = [totalAfter, categoryAfter].some((m) => m && m.level === 'over')
+    ? 'over'
+    : ([totalAfter, categoryAfter].some((m) => m && m.level === 'warn') ? 'warn' : 'ok');
+  el.className = `budget-preview level-${level}`;
+  el.textContent = `记账后：${parts.join(' · ')}`;
+}
+
+async function prepareBudgetPreview(cat, kind) {
+  const token = ++state.budgetPreviewToken;
+  if (kind !== 'expense' || !cat) {
+    state.budgetPreviewContext = null;
+    renderBudgetPreview();
+    return;
+  }
+  let budget = null;
+  try {
+    const [budgetDoc, records] = await Promise.all([
+      getMonthlyBudget(),
+      dbGetAll('records'),
+    ]);
+    budget = budgetDoc;
+    if (token !== state.budgetPreviewToken) return;
+    if (!budget) {
+      state.budgetPreviewContext = null;
+      renderBudgetPreview();
+      return;
+    }
+    const progress = Core.monthlyBudgetProgress(
+      records, CATEGORIES, budget, state.recordDate || Date.now()
+    );
+    const category = progress.categories.find((c) => c.categoryId === cat.id) || null;
+    if (!progress.total && !category) {
+      state.budgetPreviewContext = null;
+      renderBudgetPreview();
+      return;
+    }
+    state.budgetPreviewContext = {
+      total: progress.total,
+      category,
+    };
+    renderBudgetPreview();
+  } catch (e) {
+    console.warn('预算预览读取失败', e);
+    if (token === state.budgetPreviewToken) {
+      state.budgetPreviewContext = null;
+      renderBudgetPreview();
+    }
+  }
 }
 
 /** 按「完成」：求值 → 写进 #exp-amount → 走原来的保存逻辑 */
@@ -1321,6 +1417,7 @@ function openCard(kind, catName) {
   renderCardSubcats(cat);
   syncNewSubcatAction(cat);
   syncRecordDateRow();
+  prepareBudgetPreview(cat, kind).catch((err) => console.warn('预算预览读取失败', err));
   state.cardShape = shape;
   syncTagChips();
   /* **应用不主动滚动页面**（第 9.22 轮定稿）：自己滚一次 + iOS 为了露出输入框再滚一次
@@ -1468,6 +1565,7 @@ function renderExpenseCard(cat, kind) {
         <span id="amount-view" class="amount-view">0</span>
         <span class="amount-unit">元</span>
       </div>
+      <div id="budget-preview" class="budget-preview hidden" aria-live="polite"></div>
       <!-- 真正的值存这里；提交逻辑（submitExpenseCard）完全不用改 -->
       <input id="exp-amount" type="hidden" value="">
       <!-- 自绘数字键盘：不调系统键盘，键大、还能直接做加减（合并两笔用） -->
@@ -1816,7 +1914,9 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, new
   if (subcategory) record.subcategory = subcategory;
   hideInfo();
   hideUndo();
+  const budgetAlertPrep = await prepareBudgetAlertsForRecord(record);
   const id = await dbAdd('records', record);
+  const budgetAlert = commitBudgetAlerts(budgetAlertPrep);
   let createdSubcategory = null;
   let appliedAutoSubcategory = '';
 
@@ -1855,13 +1955,23 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, new
 
   const calcNote = state.amountExprNote || '';
   state.amountExprNote = '';
-  showUndo((calcNote ? calcNote + ' · ' : '')
-    + (appliedAutoSubcategory ? `已记账 · 已添加「${appliedAutoSubcategory}」子分类`
-      : (k === 'income' ? '已记收入' : '已记账')), async () => {
+  const saveText = [
+    calcNote,
+    appliedAutoSubcategory ? `已记账 · 已添加「${appliedAutoSubcategory}」子分类`
+      : (k === 'income' ? '已记收入' : '已记账'),
+    budgetAlert.message,
+  ].filter(Boolean).join(' · ');
+  const undoRecordSave = async () => {
     await dbDelete('records', id);
+    removeBudgetAlertKeys(budgetAlert.keys);
     if (createdSubcategory) await deleteCategory(createdSubcategory.id);
     await renderCategories();
     await renderDetail();
+  };
+  showToast(saveText, budgetAlert.message ? budgetAlert.level : 'success', {
+    actionLabel: '撤销',
+    action: undoRecordSave,
+    duration: budgetAlert.message ? 6000 : 3000,
   });
   releaseDetailType();
   reactCompanion();
@@ -3246,9 +3356,7 @@ async function handleSaveRecord() {
     return;
   }
 
-  hideUndo();
-  let learned = null;
-  await dbPut('records', {
+  const nextRecord = {
     ...old,
     amount,
     remark,
@@ -3256,7 +3364,12 @@ async function handleSaveRecord() {
     kind,
     subcategory: state.editingRecordSubcat || '',
     date: editedDateForSave(old.date),
-  });
+  };
+  const budgetAlertPrep = await prepareBudgetAlertsForRecord(nextRecord, old.id);
+  hideUndo();
+  let learned = null;
+  await dbPut('records', nextRecord);
+  const budgetAlert = commitBudgetAlerts(budgetAlertPrep);
   if (category !== old.category) {
     learned = await learnCategoryKeyword(remark, category, (matchCategory(remark, 'expense') || {}).name);
   }
@@ -3267,9 +3380,15 @@ async function handleSaveRecord() {
 
   closeRecordModal();
   await renderDetail();
-  showUndo('已修改', async () => {
-    await undoAction();
-    await renderDetail();
+  const saveText = budgetAlert.message ? `已修改 · ${budgetAlert.message}` : '已修改';
+  showToast(saveText, budgetAlert.message ? budgetAlert.level : 'success', {
+    actionLabel: '撤销',
+    action: async () => {
+      removeBudgetAlertKeys(budgetAlert.keys);
+      await undoAction();
+      await renderDetail();
+    },
+    duration: budgetAlert.message ? 6000 : 3000,
   });
 }
 
@@ -4847,6 +4966,10 @@ function applyCalendarRange(start, end) {
     state.recordDate = from;
     closeDateSheet();
     syncRecordDateRow();
+    if (state.cardKind === 'expense') {
+      const cat = topCatsOfKind('expense').find((c) => c.name === state.selectedCat);
+      if (cat) prepareBudgetPreview(cat, 'expense').catch(() => {});
+    }
     return;
   }
   if (dateSheetMode === 'stats') {
@@ -5212,6 +5335,7 @@ function ensureStatsPanes() {
         </div>
         <div class="stat-sub stat-note-count">顺手记 0 条</div>
       </div>
+      <div class="stat-budget-section hidden"></div>
       <div class="stat-section stat-cats-section">
         <div class="stat-section-head">
           <div class="stat-section-title"><span class="stat-cats-title">花在哪</span><span class="stat-section-sub stat-cats-total"></span></div>
@@ -5304,7 +5428,7 @@ function moveStatsCarousel(dx, dragState) {
   setSwitchIndicator(document.querySelector('.stats-range-bar .sort-switch'), idx - move / step, false);
 }
 
-function renderStatsPane(range, records, notes) {
+function renderStatsPane(range, records, notes, budget) {
   const pane = statsPaneFor(range);
   if (!pane) return;
   const customRange = range === 'day'
@@ -5326,6 +5450,7 @@ function renderStatsPane(range, records, notes) {
   pane.querySelector('.stat-note-count').textContent = range === 'day' && !singleDay
     ? `${fmtRangeShort(state.statsDay, state.statsEndDay)} · 顺手记 ${noteCount} 条`
     : `顺手记 ${noteCount} 条`;
+  renderStatBudget(pane, range, records, budget);
 
   const isIncome = state.statsCatType === 'income';
   const total = isIncome ? s.incomeTotal : s.expenseTotal;
@@ -5347,16 +5472,117 @@ function renderStatsPane(range, records, notes) {
 async function renderStats() {
   if (state.statsRange === 'day' && !state.statsDay) state.statsRange = 'today';
   if (state.statsRange === 'day' && !state.statsEndDay) state.statsEndDay = state.statsDay;
-  const [records, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+  const [records, notes, budgets] = await Promise.all([
+    dbGetAll('records'), dbGetAll('notes'), dbGetAll('budgets'),
+  ]);
+  const budget = normalizeBudget(budgets.find((row) => row && row.id === MONTHLY_BUDGET_ID));
   ensureStatsPanes();
-  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, notes));
-  if (state.statsRange === 'day') renderStatsPane('day', records, notes);
+  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, notes, budget));
+  if (state.statsRange === 'day') renderStatsPane('day', records, notes, budget);
   const activePane = statsPaneFor(state.statsRange);
   const activeHasCats = activePane && !activePane.querySelector('.stat-cats').classList.contains('hidden');
   const pageIp = $('#stats-page-ip');
   if (pageIp) pageIp.classList.toggle('hidden', !activeHasCats);
   syncSortButtons();
   syncStatsCarouselLayout(false);
+}
+
+function statBudgetMonthTs(range) {
+  const now = new Date();
+  if (range === 'thisMonth') return now.getTime();
+  if (range === 'lastMonth') return new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
+  if (range === 'day' && state.statsDay) {
+    const start = new Date(state.statsDay);
+    const end = new Date(state.statsEndDay || state.statsDay);
+    if (start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth()) {
+      return start.getTime();
+    }
+  }
+  return null;
+}
+
+function budgetBarWidth(metric) {
+  return Math.max(0, Math.min(100, metric.ratio * 100)).toFixed(1);
+}
+
+function budgetStatusText(metric) {
+  return metric.over > 0
+    ? `超支 ¥${fmtAmount(metric.over)}`
+    : `剩余 ¥${fmtAmount(metric.remaining)}`;
+}
+
+function renderStatBudget(pane, range, records, budget) {
+  const box = pane.querySelector('.stat-budget-section');
+  if (!box) return;
+  const monthTs = statBudgetMonthTs(range);
+  if (!monthTs) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  const progress = budget
+    ? Core.monthlyBudgetProgress(records, CATEGORIES, budget, monthTs)
+    : null;
+  const hasBudget = !!(progress && (progress.total || progress.categories.length));
+  box.classList.remove('hidden');
+  if (!hasBudget) {
+    box.innerHTML = `
+      <div class="stat-budget-empty">
+        <span>还没有设置月度预算</span>
+        <button type="button" class="budget-edit-btn" data-open-budget>设置预算</button>
+      </div>`;
+    box.querySelector('[data-open-budget]').addEventListener('click', () => {
+      openBudgetModal().catch((err) => showToast('预算设置打开失败：' + errDetail(err), 'error', { duration: 5000 }));
+    });
+    return;
+  }
+  const win = progress.window;
+  const suffix = range === 'day' ? '（整月）' : '';
+  const pieces = [`
+    <div class="stat-budget-head">
+      <div>
+        <div class="stat-budget-title">${win.month}月预算${suffix}</div>
+        <div class="stat-budget-sub">按自然月统计支出</div>
+      </div>
+      <button type="button" class="budget-edit-btn" data-open-budget>设置</button>
+    </div>`];
+  if (progress.total) {
+    const m = progress.total;
+    pieces.push(`
+      <div class="budget-total-progress level-${m.level}">
+        <div class="budget-progress-head">
+          <span>总预算</span>
+          <b>${m.percent}%</b>
+        </div>
+        <div class="budget-progress-track"><i style="width:${budgetBarWidth(m)}%"></i></div>
+        <div class="budget-progress-meta">
+          <span>已花 ¥${fmtAmount(m.spent)} / ¥${fmtAmount(m.budget)}</span>
+          <strong>${budgetStatusText(m)}</strong>
+        </div>
+      </div>`);
+  }
+  if (progress.categories.length) {
+    pieces.push('<div class="budget-cat-progress-list">');
+    progress.categories.forEach((m) => {
+      pieces.push(`
+        <div class="budget-cat-progress level-${m.level}">
+          <div class="budget-progress-head">
+            <span>${escapeHtml(m.icon)} ${escapeHtml(m.name)}</span>
+            <b>${m.percent}%</b>
+          </div>
+          <div class="budget-progress-track"><i style="width:${budgetBarWidth(m)}%"></i></div>
+          <div class="budget-progress-meta">
+            <span>¥${fmtAmount(m.spent)} / ¥${fmtAmount(m.budget)}</span>
+            <strong>${budgetStatusText(m)}</strong>
+          </div>
+        </div>`);
+    });
+    pieces.push('</div>');
+  }
+  box.innerHTML = `<div class="stat-budget-card">${pieces.join('')}</div>`;
+  box.querySelector('[data-open-budget]').addEventListener('click', () => {
+    openBudgetModal().catch((err) => showToast('预算设置打开失败：' + errDetail(err), 'error', { duration: 5000 }));
+  });
 }
 
 $('#page-stats').addEventListener('click', (e) => {
@@ -5921,12 +6147,351 @@ function registerServiceWorker() {
   });
 }
 
+/* ---------- 9.2 月度预算 ---------- */
+const MONTHLY_BUDGET_ID = 'monthly';
+const BUDGET_ALERT_LOG_KEY = 'miaojia-budget-alert-log-v1';
+let budgetDraft = null;
+
+function normalizeBudget(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const total = Math.max(0, Number(raw.total) || 0);
+  const seen = new Set();
+  const categories = [];
+  (Array.isArray(raw.categories) ? raw.categories : []).forEach((item) => {
+    const categoryId = item && item.categoryId;
+    const amount = Math.max(0, Number(item && item.amount) || 0);
+    if (categoryId == null || !amount || seen.has(categoryId)) return;
+    seen.add(categoryId);
+    categories.push({ categoryId, amount });
+  });
+  const nodes = Array.from(new Set((Array.isArray(raw.reminder && raw.reminder.nodes)
+    ? raw.reminder.nodes : [])
+    .map(Number)
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 999)))
+    .sort((a, b) => a - b);
+  if (!total && !categories.length) return null;
+  return {
+    id: MONTHLY_BUDGET_ID,
+    total,
+    categories,
+    reminder: {
+      enabled: !!(raw.reminder && raw.reminder.enabled) && nodes.length > 0,
+      nodes: nodes.length ? nodes : [80, 100],
+    },
+    updatedAt: Math.max(0, Number(raw.updatedAt) || 0),
+  };
+}
+
+async function getMonthlyBudget() {
+  const rows = await dbGetAll('budgets');
+  return normalizeBudget(rows.find((row) => row && row.id === MONTHLY_BUDGET_ID));
+}
+
+async function saveMonthlyBudget(budget) {
+  if (budget) await dbPut('budgets', budget);
+  else await dbDelete('budgets', MONTHLY_BUDGET_ID);
+}
+
+function readBudgetAlertLog() {
+  const store = safeStorage();
+  if (!store) return [];
+  try {
+    const list = JSON.parse(store.getItem(BUDGET_ALERT_LOG_KEY) || '[]');
+    return Array.isArray(list) ? list.map(String) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function writeBudgetAlertLog(keys) {
+  const store = safeStorage();
+  if (!store) return;
+  try {
+    store.setItem(BUDGET_ALERT_LOG_KEY, JSON.stringify(Array.from(new Set(keys)).slice(-500)));
+  } catch (e) { /* 隐私模式忽略 */ }
+}
+
+function removeBudgetAlertKeys(keys) {
+  if (!Array.isArray(keys) || !keys.length) return;
+  const remove = new Set(keys);
+  writeBudgetAlertLog(readBudgetAlertLog().filter((key) => !remove.has(key)));
+}
+
+function budgetAlertText(label, metric) {
+  if (!metric) return '';
+  const base = `${label}预算已用 ${metric.percent}%`;
+  return metric.over > 0
+    ? `${base}，超支 ¥${fmtAmount(metric.over)}`
+    : `${base}，剩余 ¥${fmtAmount(metric.remaining)}`;
+}
+
+async function prepareBudgetAlertsForRecord(record, excludeRecordId = null) {
+  if (!record || record.kind === 'income' || !(Number(record.amount) > 0)) return null;
+  try {
+    const budget = await getMonthlyBudget();
+    if (!budget || !budget.reminder.enabled || !budget.reminder.nodes.length) return null;
+    const records = (await dbGetAll('records'))
+      .filter((row) => excludeRecordId == null || Number(row.id) !== Number(excludeRecordId));
+    const progress = Core.monthlyBudgetProgress(records, CATEGORIES, budget, record.date);
+    const monthKey = progress.window.key;
+    const existing = new Set(readBudgetAlertLog());
+    const crossings = [];
+    if (progress.total) {
+      const after = progress.total.spent + record.amount;
+      const node = Core.crossedBudgetNode(progress.total.spent, after, budget.total, budget.reminder.nodes);
+      const key = `${monthKey}|total|${node}`;
+      if (node && !existing.has(key)) {
+        crossings.push({
+          key,
+          label: '总',
+          metric: Core.budgetMetric(after, budget.total),
+        });
+      }
+    }
+    const cat = topCatsOfKind('expense').find((c) => c.name === record.category);
+    const catBudget = cat
+      ? progress.categories.find((row) => row.categoryId === cat.id)
+      : null;
+    if (catBudget) {
+      const after = catBudget.spent + record.amount;
+      const node = Core.crossedBudgetNode(catBudget.spent, after, catBudget.budget, budget.reminder.nodes);
+      const key = `${monthKey}|category:${cat.id}|${node}`;
+      if (node && !existing.has(key)) {
+        crossings.push({
+          key,
+          label: cat.name,
+          metric: Core.budgetMetric(after, catBudget.budget),
+        });
+      }
+    }
+    return crossings.length ? { monthKey, crossings } : null;
+  } catch (e) {
+    console.warn('预算提醒计算失败', e);
+    return null;
+  }
+}
+
+function commitBudgetAlerts(prepared) {
+  if (!prepared || !prepared.crossings.length) return { message: '', keys: [], level: 'info' };
+  const keys = prepared.crossings.map((item) => item.key);
+  writeBudgetAlertLog(readBudgetAlertLog().concat(keys));
+  return {
+    message: prepared.crossings.map((item) => budgetAlertText(item.label, item.metric)).join('；'),
+    keys,
+    level: prepared.crossings.some((item) => item.metric.level === 'over')
+      ? 'error'
+      : (prepared.crossings.some((item) => item.metric.level === 'warn') ? 'warning' : 'info'),
+  };
+}
+
+function syncBudgetMineSummary(budget) {
+  const el = $('#budget-summary');
+  if (!el) return;
+  const activeCategoryIds = new Set(topCatsOfKind('expense').map((cat) => cat.id));
+  const activeCategoryCount = budget
+    ? budget.categories.filter((item) => activeCategoryIds.has(item.categoryId)).length
+    : 0;
+  if (!budget || (!budget.total && !activeCategoryCount)) {
+    el.textContent = '未设置';
+    return;
+  }
+  const parts = [];
+  if (budget.total > 0) parts.push(`¥${fmtAmount(budget.total)}/月`);
+  else parts.push(`${activeCategoryCount} 个分类`);
+  if (budget.reminder.enabled) parts.push(`节点 ${budget.reminder.nodes.join('% / ')}%`);
+  el.textContent = parts.join(' · ');
+}
+
+function normalizeBudgetNodes(nodes) {
+  return Array.from(new Set((nodes || []).map(Number)
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 999)))
+    .sort((a, b) => a - b);
+}
+
+function renderBudgetNodeChips() {
+  const box = $('#budget-node-chips');
+  if (!box || !budgetDraft) return;
+  box.innerHTML = '';
+  budgetDraft.reminder.nodes.forEach((node) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'budget-node-chip';
+    btn.dataset.node = String(node);
+    btn.innerHTML = `<span>${node}%</span><b aria-hidden="true">×</b>`;
+    btn.setAttribute('aria-label', `移除 ${node}% 提醒节点`);
+    btn.addEventListener('click', () => {
+      budgetDraft.reminder.nodes = budgetDraft.reminder.nodes.filter((n) => n !== node);
+      renderBudgetNodeChips();
+    });
+    box.appendChild(btn);
+  });
+  if (!budgetDraft.reminder.nodes.length) {
+    box.innerHTML = '<span class="budget-node-empty">还没有提醒节点</span>';
+  }
+}
+
+function syncBudgetReminderEditor() {
+  const btn = $('#budget-reminder-toggle');
+  const editor = $('#budget-node-editor');
+  if (!btn || !editor || !budgetDraft) return;
+  const on = !!budgetDraft.reminder.enabled;
+  btn.setAttribute('aria-checked', on ? 'true' : 'false');
+  editor.classList.toggle('hidden', !on);
+  renderBudgetNodeChips();
+}
+
+function readBudgetAmountInput(input) {
+  if (!input) return { value: 0, invalid: false };
+  const raw = String(input.value || '').trim();
+  if (!raw) return { value: 0, invalid: false };
+  const n = Number(raw);
+  return { value: n, invalid: !Number.isFinite(n) || n < 0 };
+}
+
+function updateBudgetSumHint() {
+  const hint = $('#budget-sum-hint');
+  if (!hint) return;
+  const total = readBudgetAmountInput($('#budget-total-input')).value || 0;
+  let sum = 0;
+  document.querySelectorAll('[data-budget-cat-input]').forEach((input) => {
+    const read = readBudgetAmountInput(input);
+    if (!read.invalid) sum += read.value;
+  });
+  if (!sum) {
+    hint.textContent = '';
+    hint.className = 'budget-sum-hint';
+    return;
+  }
+  const over = total > 0 && sum > total;
+  hint.textContent = `分类预算合计：¥${fmtAmount(sum)}${over ? `，高于总预算 ¥${fmtAmount(sum - total)}` : ''}`;
+  hint.className = 'budget-sum-hint' + (over ? ' warn' : '');
+}
+
+function renderBudgetCategoryInputs() {
+  const box = $('#budget-cat-inputs');
+  if (!box || !budgetDraft) return;
+  box.innerHTML = '';
+  const cats = topCatsOfKind('expense');
+  if (!cats.length) {
+    box.innerHTML = '<div class="budget-cat-empty">还没有支出分类</div>';
+    return;
+  }
+  cats.forEach((cat) => {
+    const row = document.createElement('label');
+    row.className = 'budget-cat-input-row';
+    const amount = budgetDraft.categories.get(cat.id) || '';
+    row.innerHTML = `
+      <span class="budget-cat-input-name">${escapeHtml(cat.icon || '')} ${escapeHtml(cat.name)}</span>
+      <span class="budget-cat-money"><i>¥</i><input class="text-input budget-cat-input"
+        type="number" inputmode="decimal" min="0" step="0.01" placeholder="不设置"
+        data-budget-cat-input="${escapeHtml(cat.id)}" value="${amount ? escapeHtml(fmtAmount(amount)) : ''}"></span>`;
+    box.appendChild(row);
+  });
+  updateBudgetSumHint();
+}
+
+async function openBudgetModal() {
+  const budget = await getMonthlyBudget();
+  const existingNodes = normalizeBudgetNodes(budget && budget.reminder && budget.reminder.nodes);
+  budgetDraft = {
+    total: budget && budget.total > 0 ? String(budget.total) : '',
+    categories: new Map((budget && budget.categories || [])
+      .map((item) => [item.categoryId, item.amount])),
+    reminder: {
+      enabled: !!(budget && budget.reminder && budget.reminder.enabled),
+      nodes: existingNodes.length ? existingNodes : [80, 100],
+    },
+  };
+  $('#budget-total-input').value = budgetDraft.total;
+  $('#budget-node-input').value = '';
+  renderBudgetCategoryInputs();
+  syncBudgetReminderEditor();
+  $('#budget-modal').classList.remove('hidden');
+  if (!isTouchDevice()) $('#budget-total-input').focus({ preventScroll: true });
+}
+
+function closeBudgetModal() {
+  $('#budget-modal').classList.add('hidden');
+  budgetDraft = null;
+}
+
+async function saveBudgetSettings() {
+  if (!budgetDraft) return;
+  const totalRead = readBudgetAmountInput($('#budget-total-input'));
+  if (totalRead.invalid) {
+    showToast('总预算需要填写不小于 0 的数字', 'warning');
+    return;
+  }
+  const categories = [];
+  let invalid = false;
+  document.querySelectorAll('[data-budget-cat-input]').forEach((input) => {
+    const read = readBudgetAmountInput(input);
+    if (read.invalid) {
+      invalid = true;
+      return;
+    }
+    const id = Number(input.dataset.budgetCatInput);
+    if (read.value > 0 && Number.isFinite(id)) categories.push({ categoryId: id, amount: read.value });
+  });
+  if (invalid) {
+    showToast('分类预算需要填写不小于 0 的数字', 'warning');
+    return;
+  }
+  const nodes = normalizeBudgetNodes(budgetDraft.reminder.nodes);
+  const reminderEnabled = !!budgetDraft.reminder.enabled;
+  if (reminderEnabled && !nodes.length) {
+    showToast('开启预算提醒后，请至少添加一个提醒节点', 'warning');
+    return;
+  }
+  const before = await getMonthlyBudget();
+  const next = normalizeBudget({
+    id: MONTHLY_BUDGET_ID,
+    total: totalRead.value,
+    categories,
+    reminder: { enabled: reminderEnabled, nodes },
+    updatedAt: Date.now(),
+  });
+  await saveMonthlyBudget(next);
+  writeBudgetAlertLog([]);
+  closeBudgetModal();
+  await renderMine();
+  if ($('#page-stats').classList.contains('active')) await renderStats();
+  showUndo(next ? '已保存每月预算' : '已清除每月预算', async () => {
+    await saveMonthlyBudget(before);
+    writeBudgetAlertLog([]);
+    await renderMine();
+    if ($('#page-stats').classList.contains('active')) await renderStats();
+  }, { duration: 4000 });
+}
+
+function addBudgetNodeFromInput() {
+  if (!budgetDraft) return;
+  const input = $('#budget-node-input');
+  const raw = String(input.value || '').trim();
+  const node = Number(raw);
+  if (!raw || !Number.isInteger(node) || node < 1 || node > 999) {
+    showToast('提醒节点需要填写 1～999 的整数百分比', 'warning');
+    return;
+  }
+  if (budgetDraft.reminder.nodes.includes(node)) {
+    showToast(`已经有 ${node}% 这个提醒节点`, 'warning');
+    return;
+  }
+  if (budgetDraft.reminder.nodes.length >= 6) {
+    showToast('最多设置 6 个提醒节点', 'warning');
+    return;
+  }
+  budgetDraft.reminder.nodes = normalizeBudgetNodes(budgetDraft.reminder.nodes.concat([node]));
+  input.value = '';
+  renderBudgetNodeChips();
+}
+
 /* ---------- 9.3 数据备份（导出 / 导入） ----------
  * 这是整个项目唯一的数据保险：数据只在本机 IndexedDB 里，
  * 清缓存、换设备、卸载都会没。导出就是一个能存到别处的 JSON 文件。
  */
 const BACKUP_APP = 'xiaoke-miaojia';
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
 const BACKUP_META_KEY = 'miaojia-backup-meta-v1';
 let backupReminderTimer = 0;
 
@@ -5965,7 +6530,7 @@ function writeBackupMeta(meta) {
 }
 
 function isBackupTrackedStore(store) {
-  return store === 'records' || store === 'notes' || store === 'categories';
+  return store === 'records' || store === 'notes' || store === 'categories' || store === 'budgets';
 }
 
 function noteBackupMutation(store) {
@@ -6074,10 +6639,11 @@ function backupStamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-// 把四张表读出来打包。diag.html 也复用这段逻辑，所以放在能独立调用的地方
+// 把全部数据表读出来打包。diag.html 也复用这段逻辑，所以放在能独立调用的地方
 async function collectBackup() {
-  const [records, notes, pending, categories] = await Promise.all([
+  const [records, notes, pending, categories, budgets] = await Promise.all([
     dbGetAll('records'), dbGetAll('notes'), dbGetAll('pending'), dbGetAll('categories'),
+    dbGetAll('budgets'),
   ]);
   return {
     app: BACKUP_APP,
@@ -6088,8 +6654,9 @@ async function collectBackup() {
       notes: notes.length,
       pending: pending.length,
       categories: categories.length,
+      budgets: budgets.length,
     },
-    data: { records, notes, pending, categories },
+    data: { records, notes, pending, categories, budgets },
   };
 }
 
@@ -6265,12 +6832,13 @@ async function importBackup(file) {
   const metaBefore = readBackupMeta();
 
   try {
-    const stores = ['records', 'notes', 'pending', 'categories'];
+    const stores = ['records', 'notes', 'pending', 'categories', 'budgets'];
     const rowsOf = {
       records: data.records,
       notes: data.notes || [],
       pending: data.pending || [],
       categories: data.categories,
+      budgets: data.budgets || [],
     };
     for (const store of stores) {
       await dbClear(store);
@@ -6301,10 +6869,12 @@ async function restoreBackup(payload) {
   await dbClear('notes');
   await dbClear('pending');
   await dbClear('categories');
+  await dbClear('budgets');
   for (const row of d.records) await dbAdd('records', row);
   for (const row of (d.notes || [])) await dbAdd('notes', row);
   for (const row of (d.pending || [])) await dbAdd('pending', row);
   for (const row of d.categories) await dbAdd('categories', row);
+  for (const row of (d.budgets || [])) await dbAdd('budgets', row);
   await loadCategories();
   await foldPendingIntoRecords();
   await renderDetail();
@@ -6320,6 +6890,7 @@ async function renderMine() {
   $('#mine-cat-summary').textContent =
     `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
   syncBackupSafetyUI(bills, notes);
+  syncBudgetMineSummary(await getMonthlyBudget());
 }
 
 // 分类管理在本页展开 / 收起（不做二级页，省得还要从左上角返回）
@@ -6408,6 +6979,27 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     });
 
     // 「我的」页：数据备份
+    $('#budget-settings-btn').addEventListener('click', () => {
+      openBudgetModal().catch((err) => showToast('预算设置打开失败：' + errDetail(err), 'error', { duration: 5000 }));
+    });
+    $('#budget-modal-cancel').addEventListener('click', closeBudgetModal);
+    $('#budget-modal-confirm').addEventListener('click', saveBudgetSettings);
+    $('#budget-modal').addEventListener('click', (e) => {
+      if (e.target === $('#budget-modal')) closeBudgetModal();
+    });
+    $('#budget-total-input').addEventListener('input', updateBudgetSumHint);
+    $('#budget-cat-inputs').addEventListener('input', updateBudgetSumHint);
+    $('#budget-reminder-toggle').addEventListener('click', () => {
+      if (!budgetDraft) return;
+      budgetDraft.reminder.enabled = !budgetDraft.reminder.enabled;
+      syncBudgetReminderEditor();
+    });
+    $('#budget-node-add-btn').addEventListener('click', addBudgetNodeFromInput);
+    $('#budget-node-input').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      addBudgetNodeFromInput();
+    });
     $('#export-btn').addEventListener('click', exportBackup);
     $('#export-csv-btn').addEventListener('click', exportCsv);
     $('#import-btn').addEventListener('click', () => $('#import-file').click());

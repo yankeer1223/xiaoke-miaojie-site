@@ -153,11 +153,13 @@
             }
             if (--left === 0) {
               p('');
-              const total = (counts.records || 0) + (counts.notes || 0) + (counts.categories || 0);
+              const total = (counts.records || 0) + (counts.notes || 0)
+                + (counts.categories || 0) + (counts.budgets || 0);
               p(total === 0
                 ? '<span class="bad">结论：这个库里确实是空的。</span>'
                 : '<b>结论：数据还在（' + (counts.records || 0) + ' 笔记账、' + (counts.notes || 0)
-                  + ' 条顺手记、' + (counts.categories || 0) + ' 个分类）。</b>');
+                  + ' 条顺手记、' + (counts.categories || 0) + ' 个分类、'
+                  + (counts.budgets || 0) + ' 条预算）。</b>');
             }
           };
           all.onerror = () => { p('【' + esc(name) + '】读取失败：' + esc(all.error)); --left; };
@@ -183,7 +185,7 @@
       }
 
 
-      // 把四张表读出来存成一个 JSON 文件。和应用里的导出格式一致，可以直接导回去
+      // 把全部数据表读出来存成一个 JSON 文件。和应用里的导出格式一致，可以直接导回去
       function addRescue(db) {
         const box = document.getElementById('rescue');
         const btn = document.createElement('button');
@@ -192,7 +194,7 @@
           + 'background:#B03C63;color:#fff;cursor:pointer;';
         btn.onclick = () => {
           const stores = Array.from(db.objectStoreNames);
-          const out = { app: 'xiaoke-miaojia', version: 1, exportedAt: new Date().toISOString(), data: {} };
+          const out = { app: 'xiaoke-miaojia', version: 2, exportedAt: new Date().toISOString(), data: {} };
           let left = stores.length;
           if (!left) return;
           stores.forEach((name) => {

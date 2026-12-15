@@ -502,6 +502,99 @@
     };
   }
 
+  /* ---------- 月度预算 ---------- */
+  function monthWindow(ts) {
+    const d = new Date(ts == null ? Date.now() : ts);
+    const from = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const to = new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() - 1;
+    const month = d.getMonth() + 1;
+    return {
+      from,
+      to,
+      key: `${d.getFullYear()}-${String(month).padStart(2, '0')}`,
+      year: d.getFullYear(),
+      month,
+    };
+  }
+
+  function budgetMetric(spent, budget) {
+    const used = Math.max(0, Number(spent) || 0);
+    const limit = Math.max(0, Number(budget) || 0);
+    const ratio = limit > 0 ? used / limit : 0;
+    return {
+      budget: limit,
+      spent: used,
+      ratio,
+      percent: limit > 0 ? Math.round(ratio * 100) : 0,
+      remaining: Math.max(0, limit - used),
+      over: Math.max(0, used - limit),
+      level: limit > 0 && ratio >= 1 ? 'over' : (limit > 0 && ratio >= 0.7 ? 'warn' : 'ok'),
+    };
+  }
+
+  // 统计某个月的整月预算进度；分类预算只匹配当前仍存在的顶级支出分类。
+  function monthlyBudgetProgress(records, categories, budget, monthTs) {
+    const win = monthWindow(monthTs);
+    const expenses = (records || []).filter((r) => r
+      && r.kind !== 'income'
+      && Number(r.date) >= win.from
+      && Number(r.date) <= win.to);
+    const topExpense = (categories || []).filter((c) => c
+      && !c.parent
+      && (c.type || 'expense') === 'expense'
+      && (c.kind || 'expense') === 'expense');
+    const byName = new Map(topExpense.map((c) => [c.name, c]));
+    const byId = new Map(topExpense.map((c) => [c.id, c]));
+    const spentByName = new Map();
+    expenses.forEach((r) => {
+      const name = r.category || '';
+      spentByName.set(name, (spentByName.get(name) || 0) + (Number(r.amount) || 0));
+    });
+    const totalSpent = expenses.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    const totalLimit = Math.max(0, Number(budget && budget.total) || 0);
+    const configured = budget && Array.isArray(budget.categories) ? budget.categories : [];
+    const seen = new Set();
+    const categoryRows = [];
+    configured.forEach((item) => {
+      const id = item && item.categoryId;
+      const amount = Math.max(0, Number(item && item.amount) || 0);
+      const cat = byId.get(id);
+      if (!cat || !amount || seen.has(id)) return;
+      seen.add(id);
+      const spent = spentByName.get(cat.name) || 0;
+      categoryRows.push({
+        categoryId: id,
+        name: cat.name,
+        icon: cat.icon || '',
+        ...budgetMetric(spent, amount),
+      });
+    });
+    categoryRows.sort((a, b) => (byName.get(a.name)?.order || 0) - (byName.get(b.name)?.order || 0));
+    return {
+      window: win,
+      totalSpent,
+      total: totalLimit > 0 ? budgetMetric(totalSpent, totalLimit) : null,
+      categories: categoryRows,
+    };
+  }
+
+  // 本次支出让比例从节点以下跨到节点及以上时，只返回跨过的最高节点。
+  function crossedBudgetNode(beforeSpent, afterSpent, budget, nodes) {
+    const limit = Math.max(0, Number(budget) || 0);
+    const before = Math.max(0, Number(beforeSpent) || 0);
+    const after = Math.max(0, Number(afterSpent) || 0);
+    if (!limit || after <= before) return null;
+    const crossed = (Array.isArray(nodes) ? nodes : [])
+      .map(Number)
+      .filter((node) => Number.isFinite(node) && node > 0)
+      .filter((node) => {
+        const threshold = limit * node / 100;
+        return before < threshold && after >= threshold;
+      })
+      .sort((a, b) => b - a);
+    return crossed.length ? crossed[0] : null;
+  }
+
   /* ---------- 本机偏好（只存"怎么看"，业务数据仍在 IndexedDB） ---------- */
   // 传一个 storage（浏览器里是 localStorage），测试时传假对象即可
   function createPrefs(storage) {
@@ -592,6 +685,10 @@
     summarize,
     dayChartMetrics,
     backupReminderState,
+    monthWindow,
+    budgetMetric,
+    monthlyBudgetProgress,
+    crossedBudgetNode,
     createPrefs,
   };
 });
