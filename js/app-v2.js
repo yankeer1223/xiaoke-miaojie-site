@@ -724,9 +724,13 @@ function releaseDetailType() {
  * 而且两个入口互相抢注意力——新用户看不懂基本都栽在这儿。
  * 现在只剩一条路，不需要任何解释。
  */
-// 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
+// 构建版本直接读 index.html 的 meta app-build，避免手动维护时漏改。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v162';
+const BUILD_VERSION = (() => {
+  const meta = document.querySelector('meta[name="app-build"]');
+  const build = meta ? Number(meta.content) : 0;
+  return build ? `v${build}` : '本地版';
+})();
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
