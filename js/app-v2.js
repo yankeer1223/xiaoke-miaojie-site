@@ -673,6 +673,7 @@ const state = {
   statsEndDay: 0,
   statsCatType: prefs.getValue('stats-cat-type', 'expense') === 'income' ? 'income' : 'expense',
   statsExpandedCats: Object.create(null),
+  statsBudgetOpen: Object.create(null),
 };
 
 let companionTimer = 0;
@@ -1360,7 +1361,10 @@ function setupSubtabSwipe() {
 setupSubtabSwipe();
 
 window.addEventListener('resize', () => {
-  requestAnimationFrame(() => syncRecordCarouselLayout(false));
+  requestAnimationFrame(() => {
+    syncRecordCarouselLayout(false);
+    if ($('#page-stats').classList.contains('active')) syncStatsCarouselLayout(false);
+  });
 });
 
 // 横滑切换后吃掉紧随其后的点击；否则从底部导航或某个按钮上起手时，
@@ -5333,9 +5337,9 @@ function ensureStatsPanes() {
             <div class="stat-item-value balance stat-balance">¥0</div>
           </div>
         </div>
+        <div class="stat-budget-inline hidden"></div>
         <div class="stat-sub stat-note-count">顺手记 0 条</div>
       </div>
-      <div class="stat-budget-section hidden"></div>
       <div class="stat-section stat-cats-section">
         <div class="stat-section-head">
           <div class="stat-section-title"><span class="stat-cats-title">花在哪</span><span class="stat-section-sub stat-cats-total"></span></div>
@@ -5511,8 +5515,26 @@ function budgetStatusText(metric) {
     : `剩余 ¥${fmtAmount(metric.remaining)}`;
 }
 
+// 月度预算直接嵌在收支汇总卡里：收起只露总进度，点击再展开分类预算，
+// 不再单独占一张大卡；今日 / 本周没有月预算语境，整块隐藏。
+function renderStatBudgetCategories(progress) {
+  const rows = progress.categories.map((m) => `
+    <div class="budget-cat-progress level-${m.level}">
+      <div class="budget-progress-head">
+        <span>${escapeHtml(m.icon)} ${escapeHtml(m.name)}</span>
+        <b>${m.percent}%</b>
+      </div>
+      <div class="budget-progress-track"><i style="width:${budgetBarWidth(m)}%"></i></div>
+      <div class="budget-progress-meta">
+        <span>¥${fmtAmount(m.spent)} / ¥${fmtAmount(m.budget)}</span>
+        <strong>${budgetStatusText(m)}</strong>
+      </div>
+    </div>`).join('');
+  return rows ? `<div class="budget-cat-progress-list">${rows}</div>` : '';
+}
+
 function renderStatBudget(pane, range, records, budget) {
-  const box = pane.querySelector('.stat-budget-section');
+  const box = pane.querySelector('.stat-budget-inline');
   if (!box) return;
   const monthTs = statBudgetMonthTs(range);
   if (!monthTs) {
@@ -5526,66 +5548,77 @@ function renderStatBudget(pane, range, records, budget) {
   const hasBudget = !!(progress && (progress.total || progress.categories.length));
   box.classList.remove('hidden');
   if (!hasBudget) {
+    const win = Core.monthWindow(monthTs);
     box.innerHTML = `
-      <div class="stat-budget-empty">
-        <span>还没有设置月度预算</span>
-        <button type="button" class="budget-edit-btn" data-open-budget>设置预算</button>
-      </div>`;
-    box.querySelector('[data-open-budget]').addEventListener('click', () => {
-      openBudgetModal().catch((err) => showToast('预算设置打开失败：' + errDetail(err), 'error', { duration: 5000 }));
-    });
+      <button type="button" class="stat-budget-setup" data-open-budget>
+        <span class="stat-budget-setup-copy">
+          <b>${win.month}月预算</b>
+          <small>还没有设置，点这里添加</small>
+        </span>
+        <span class="stat-budget-setup-action">去设置 ›</span>
+      </button>`;
     return;
   }
   const win = progress.window;
-  const suffix = range === 'day' ? '（整月）' : '';
-  const pieces = [`
-    <div class="stat-budget-head">
-      <div>
-        <div class="stat-budget-title">${win.month}月预算${suffix}</div>
-        <div class="stat-budget-sub">按自然月统计支出</div>
+  const hasTotal = !!progress.total;
+  let metric = progress.total;
+  let label = `${win.month}月预算${range === 'day' ? '（整月）' : ''}`;
+  let metaPrefix = '已花';
+  if (!hasTotal) {
+    const sumSpent = progress.categories.reduce((sum, m) => sum + m.spent, 0);
+    const sumBudget = progress.categories.reduce((sum, m) => sum + m.budget, 0);
+    metric = Core.budgetMetric(sumSpent, sumBudget);
+    label = `分类预算（${progress.categories.length}项）`;
+    metaPrefix = '预算内已花';
+  }
+  const open = !!state.statsBudgetOpen[range];
+  const categoriesHtml = renderStatBudgetCategories(progress);
+  const detailsText = categoriesHtml
+    || '<div class="stat-budget-no-cats">还没有设置分类预算，可以点右侧编辑补充。</div>';
+  box.innerHTML = `
+    <div class="stat-budget-strip">
+      <button type="button" class="stat-budget-toggle level-${metric.level}${open ? ' open' : ''}"
+        data-budget-toggle aria-expanded="${open}" aria-controls="stat-budget-details-${range}">
+        <span class="stat-budget-strip-head">
+          <span class="stat-budget-strip-label">${label}</span>
+          <span class="stat-budget-strip-value"><b>${metric.percent}%</b><span class="budget-chev" aria-hidden="true">›</span></span>
+        </span>
+        <span class="budget-progress-track"><i style="width:${budgetBarWidth(metric)}%"></i></span>
+        <span class="stat-budget-strip-meta">
+          <span>${metaPrefix} ¥${fmtAmount(metric.spent)} / ¥${fmtAmount(metric.budget)}</span>
+          <strong>${budgetStatusText(metric)}</strong>
+        </span>
+      </button>
+      <div class="stat-budget-details${open ? '' : ' hidden'}" id="stat-budget-details-${range}">
+        <div class="stat-budget-details-head">
+          <span>分类预算使用</span>
+          <button type="button" class="budget-edit-btn" data-open-budget>编辑预算</button>
+        </div>
+        ${detailsText}
       </div>
-      <button type="button" class="budget-edit-btn" data-open-budget>设置</button>
-    </div>`];
-  if (progress.total) {
-    const m = progress.total;
-    pieces.push(`
-      <div class="budget-total-progress level-${m.level}">
-        <div class="budget-progress-head">
-          <span>总预算</span>
-          <b>${m.percent}%</b>
-        </div>
-        <div class="budget-progress-track"><i style="width:${budgetBarWidth(m)}%"></i></div>
-        <div class="budget-progress-meta">
-          <span>已花 ¥${fmtAmount(m.spent)} / ¥${fmtAmount(m.budget)}</span>
-          <strong>${budgetStatusText(m)}</strong>
-        </div>
-      </div>`);
-  }
-  if (progress.categories.length) {
-    pieces.push('<div class="budget-cat-progress-list">');
-    progress.categories.forEach((m) => {
-      pieces.push(`
-        <div class="budget-cat-progress level-${m.level}">
-          <div class="budget-progress-head">
-            <span>${escapeHtml(m.icon)} ${escapeHtml(m.name)}</span>
-            <b>${m.percent}%</b>
-          </div>
-          <div class="budget-progress-track"><i style="width:${budgetBarWidth(m)}%"></i></div>
-          <div class="budget-progress-meta">
-            <span>¥${fmtAmount(m.spent)} / ¥${fmtAmount(m.budget)}</span>
-            <strong>${budgetStatusText(m)}</strong>
-          </div>
-        </div>`);
-    });
-    pieces.push('</div>');
-  }
-  box.innerHTML = `<div class="stat-budget-card">${pieces.join('')}</div>`;
-  box.querySelector('[data-open-budget]').addEventListener('click', () => {
-    openBudgetModal().catch((err) => showToast('预算设置打开失败：' + errDetail(err), 'error', { duration: 5000 }));
-  });
+    </div>`;
 }
 
 $('#page-stats').addEventListener('click', (e) => {
+  const budgetEdit = e.target.closest('[data-open-budget]');
+  if (budgetEdit) {
+    openBudgetModal().catch((err) => showToast('预算设置打开失败：' + errDetail(err), 'error', { duration: 5000 }));
+    return;
+  }
+  const budgetToggle = e.target.closest('[data-budget-toggle]');
+  if (budgetToggle) {
+    const pane = budgetToggle.closest('.stats-pane');
+    const range = pane && pane.dataset.range;
+    if (!range) return;
+    const open = !state.statsBudgetOpen[range];
+    state.statsBudgetOpen[range] = open;
+    budgetToggle.classList.toggle('open', open);
+    budgetToggle.setAttribute('aria-expanded', String(open));
+    const details = pane.querySelector('.stat-budget-details');
+    if (details) details.classList.toggle('hidden', !open);
+    syncStatsCarouselLayout(true);
+    return;
+  }
   const catBtn = e.target.closest('[data-stat-type]');
   if (!catBtn) return;
   state.statsCatType = catBtn.dataset.statType;
@@ -6367,6 +6400,28 @@ function updateBudgetSumHint() {
   hint.className = 'budget-sum-hint' + (over ? ' warn' : '');
 }
 
+function budgetHistoryText(average, total = false) {
+  const history = budgetDraft && budgetDraft.history;
+  const value = Number(average) || 0;
+  if (!history || !(history.months > 0) || !(value > 0)) return '';
+  if (total) {
+    return history.months === 1
+      ? `历史参考：上月总支出 ¥${fmtAmount(value)}`
+      : `历史参考：近${history.months}月总支出均值 ¥${fmtAmount(value)}`;
+  }
+  return history.months === 1
+    ? `上月支出 ¥${fmtAmount(value)}`
+    : `近${history.months}月均值 ¥${fmtAmount(value)}`;
+}
+
+function syncBudgetHistoryHint() {
+  const el = $('#budget-total-history');
+  if (!el) return;
+  const text = budgetDraft ? budgetHistoryText(budgetDraft.history && budgetDraft.history.total, true) : '';
+  el.textContent = text;
+  el.classList.toggle('hidden', !text);
+}
+
 function renderBudgetCategoryInputs() {
   const box = $('#budget-cat-inputs');
   if (!box || !budgetDraft) return;
@@ -6380,8 +6435,13 @@ function renderBudgetCategoryInputs() {
     const row = document.createElement('label');
     row.className = 'budget-cat-input-row';
     const amount = budgetDraft.categories.get(cat.id) || '';
+    const avg = budgetDraft.history && budgetDraft.history.byCategory.get(cat.id);
+    const historyText = budgetHistoryText(avg);
     row.innerHTML = `
-      <span class="budget-cat-input-name">${escapeHtml(cat.icon || '')} ${escapeHtml(cat.name)}</span>
+      <span class="budget-cat-input-main">
+        <span class="budget-cat-input-name">${escapeHtml(cat.icon || '')} ${escapeHtml(cat.name)}</span>
+        ${historyText ? `<span class="budget-cat-history">${escapeHtml(historyText)}</span>` : ''}
+      </span>
       <span class="budget-cat-money"><i>¥</i><input class="text-input budget-cat-input"
         type="number" inputmode="decimal" min="0" step="0.01" placeholder="不设置"
         data-budget-cat-input="${escapeHtml(cat.id)}" value="${amount ? escapeHtml(fmtAmount(amount)) : ''}"></span>`;
@@ -6391,7 +6451,12 @@ function renderBudgetCategoryInputs() {
 }
 
 async function openBudgetModal() {
-  const budget = await getMonthlyBudget();
+  const [budget, records] = await Promise.all([
+    getMonthlyBudget(),
+    dbGetAll('records'),
+  ]);
+  const history = Core.budgetHistoryAverages(records, CATEGORIES, Date.now(), 3);
+  const historyByCategory = new Map(history.categories.map((row) => [row.categoryId, row.average]));
   const existingNodes = normalizeBudgetNodes(budget && budget.reminder && budget.reminder.nodes);
   budgetDraft = {
     total: budget && budget.total > 0 ? String(budget.total) : '',
@@ -6401,9 +6466,15 @@ async function openBudgetModal() {
       enabled: !!(budget && budget.reminder && budget.reminder.enabled),
       nodes: existingNodes.length ? existingNodes : [80, 100],
     },
+    history: {
+      months: history.months,
+      total: history.total,
+      byCategory: historyByCategory,
+    },
   };
   $('#budget-total-input').value = budgetDraft.total;
   $('#budget-node-input').value = '';
+  syncBudgetHistoryHint();
   renderBudgetCategoryInputs();
   syncBudgetReminderEditor();
   $('#budget-modal').classList.remove('hidden');

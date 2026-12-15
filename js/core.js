@@ -578,6 +578,60 @@
     };
   }
 
+  // 预算设置参考：最近最多 N 个完整自然月的月均支出；不含当前未结束月份。
+  // 子分类已存成父分类名，天然汇总到父分类；收入和非正金额不计入，已删除分类不出现在分类行。
+  function budgetHistoryAverages(records, categories, nowTs, maxMonths) {
+    const now = new Date(nowTs == null ? Date.now() : nowTs);
+    const currentStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const cap = Math.max(1, Math.min(12, Math.floor(Number(maxMonths) || 3)));
+    const past = (records || []).filter((r) => r
+      && r.kind !== 'income'
+      && Number(r.amount) > 0
+      && Number(r.date) < currentStart);
+    if (!past.length) return { months: 0, total: 0, totalSpent: 0, categories: [] };
+
+    const earliestTs = past.reduce((min, r) => Math.min(min, Number(r.date)), Infinity);
+    const earliestDate = new Date(earliestTs);
+    const earliestMonthStart = new Date(earliestDate.getFullYear(), earliestDate.getMonth(), 1).getTime();
+    const earliestAllowed = new Date(now.getFullYear(), now.getMonth() - cap, 1).getTime();
+    const windowStart = Math.max(earliestMonthStart, earliestAllowed);
+    const windowDate = new Date(windowStart);
+    const months = Math.max(0, (now.getFullYear() - windowDate.getFullYear()) * 12
+      + (now.getMonth() - windowDate.getMonth()));
+    if (!months) return { months: 0, total: 0, totalSpent: 0, categories: [] };
+
+    const inWindow = past.filter((r) => Number(r.date) >= windowStart);
+    const totalSpent = inWindow.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    const topExpense = (categories || []).filter((c) => c
+      && !c.parent
+      && (c.type || 'expense') === 'expense'
+      && (c.kind || 'expense') === 'expense');
+    const spentByName = new Map();
+    inWindow.forEach((r) => {
+      const name = r.category || '';
+      spentByName.set(name, (spentByName.get(name) || 0) + (Number(r.amount) || 0));
+    });
+    const categoryRows = topExpense.map((cat) => ({
+      categoryId: cat.id,
+      name: cat.name,
+      icon: cat.icon || '',
+      spent: spentByName.get(cat.name) || 0,
+      order: cat.order || 0,
+    })).filter((row) => row.spent > 0)
+      .sort((a, b) => a.order - b.order)
+      .map(({ order, ...row }) => ({
+        ...row,
+        average: row.spent / months,
+      }));
+
+    return {
+      months,
+      total: totalSpent / months,
+      totalSpent,
+      categories: categoryRows,
+    };
+  }
+
   // 本次支出让比例从节点以下跨到节点及以上时，只返回跨过的最高节点。
   function crossedBudgetNode(beforeSpent, afterSpent, budget, nodes) {
     const limit = Math.max(0, Number(budget) || 0);
@@ -688,6 +742,7 @@
     monthWindow,
     budgetMetric,
     monthlyBudgetProgress,
+    budgetHistoryAverages,
     crossedBudgetNode,
     createPrefs,
   };
