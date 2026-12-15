@@ -2351,10 +2351,11 @@ body.kb-open {
   color: var(--on-dark);
   border-radius: 18px;
   padding: 11px 14px 11px 12px;
+  width: max-content;
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - 24px);
   font-size: var(--fs-14);
   line-height: 1.45;
   box-shadow: var(--shadow-pop);
@@ -2395,7 +2396,8 @@ body.kb-open {
 }
 #undo-text {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  text-wrap: balance;
 }
 #undo-btn {
   border: none;

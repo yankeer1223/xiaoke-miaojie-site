@@ -1952,7 +1952,7 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, new
         createdSubcategory = null;
         await renderCategories();
       }
-      showToast('这条记录已经保存，但子分类没有建立成功，可以稍后在「我的」里添加。', 'warning', { duration: 5500 });
+      showToast('记账已保存，但子分类没建成，稍后可在「我的」添加', 'warning', { duration: 5500 });
     }
     if (createdSubcategory) await renderCategories();
   }
@@ -3673,7 +3673,7 @@ async function handleSavePassword() {
     && (n.category || '') === (old.category || '')
     && normalizedPasswordName(n.text) === normalizedPasswordName(name));
   if (duplicate) {
-    showToast(`已经有同名密码「${name}」，请直接编辑那一条，避免重复。`, 'warning', { duration: 4500 });
+    showToast(`已有同名密码「${name}」，直接编辑那一条即可`, 'warning', { duration: 4500 });
     return;
   }
   const next = { ...old, text: name, password, date: editedDateForSave(old.date) };
@@ -6067,7 +6067,7 @@ async function toggleSystemNotifications() {
     return;
   }
   if (Notification.permission === 'denied') {
-    showActionToast('系统通知已被浏览器拒绝，请到浏览器的网站设置里修改', '知道了', null, { hideAction: true, duration: 6000 });
+    showActionToast('通知已被拒绝，请到浏览器设置开启', '知道了', null, { hideAction: true, duration: 6000 });
     return;
   }
   if (Notification.permission !== 'granted') {
@@ -6076,19 +6076,19 @@ async function toggleSystemNotifications() {
       prefs.setNotify(permission === 'granted');
       syncNotifyState();
       showActionToast(permission === 'granted'
-        ? '系统通知已开启；页面打开时还会显示应用内提醒'
-        : '没有获得通知权限，应用内提醒仍然正常显示',
+        ? '通知已开启，页面内提醒仍会显示'
+        : '未获通知权限，页面内提醒仍正常',
       '知道了', null, { hideAction: true, duration: 5000 });
     } catch (err) {
       console.warn('申请通知权限失败', err);
-      showActionToast('申请系统通知权限失败，应用内提醒不受影响', '知道了', null, { hideAction: true, duration: 5000 });
+      showActionToast('通知申请失败，页面内提醒不受影响', '知道了', null, { hideAction: true, duration: 5000 });
     }
     return;
   }
   const next = !notifyPreferenceEnabled();
   prefs.setNotify(next);
   syncNotifyState();
-  showActionToast(next ? '系统通知已开启' : '系统通知已关闭，应用内提醒仍会显示', null, null, {
+  showActionToast(next ? '系统通知已开启' : '通知已关闭，页面内提醒仍会显示', null, null, {
     hideAction: true,
     duration: 3000,
   });
@@ -6685,11 +6685,11 @@ async function checkBackupReminder() {
   meta.lastReminderAt = Date.now();
   writeBackupMeta(meta);
   const text = state.reason === 'never'
-    ? `已经记录 ${state.entryCount} 条内容，但还没有备份过`
+    ? `已记 ${state.entryCount} 条，还没备份过`
     : state.reason === 'age'
-      ? `距离上次备份已 ${state.ageDays} 天`
+      ? `距上次备份已 ${state.ageDays} 天`
       : `上次备份后已有 ${meta.dirtyChanges} 条改动`;
-  showActionToast(`${text}，建议现在导出备份`, '去备份', async () => {
+  showActionToast(text, '去备份', async () => {
     await exportBackup();
   }, { duration: 8000 });
 }
@@ -6844,7 +6844,7 @@ async function exportCsv() {
     if (got === 'cancel') return;
     showUndo(got === 'shared'
       ? '已分享表格文件'
-      : got === 'saved' ? '已保存表格' : '已导出表格，请留意浏览器的下载', null, { noUndo: true });
+      : got === 'saved' ? '已保存表格' : '表格已下载', null, { noUndo: true });
   } catch (err) {
     console.error('导出表格失败', err);
     showFatal('导出表格失败：' + errDetail(err));
@@ -6858,12 +6858,11 @@ async function exportBackup() {
       JSON.stringify(payload, null, 2));
     if (got === 'cancel') return;
     await markBackupCompleted();
+    const counts = `记账 ${payload.counts.records} / 顺手记 ${payload.counts.notes}`;
     showUndo(got === 'saved'
-      ? `已保存备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记）`
-      : got === 'shared'
-        ? `已分享备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记）`
-        : `已导出备份（${payload.counts.records} 笔记账、${payload.counts.notes} 条顺手记），请留意浏览器的下载`,
-      null, { noUndo: true });
+      ? `备份已保存 · ${counts}`
+      : got === 'shared' ? `备份已分享 · ${counts}` : `备份已下载 · ${counts}`,
+    null, { noUndo: true });
   } catch (err) {
     console.error('导出失败', err);
     showFatal('导出失败：' + errDetail(err));
@@ -6876,12 +6875,12 @@ async function importBackup(file) {
   try {
     payload = JSON.parse(await file.text());
   } catch (err) {
-    showToast('这个文件不是合法的 JSON，没法导入', 'error', { duration: 5000 });
+    showToast('这不是合法的 JSON，没法导入', 'error', { duration: 5000 });
     return;
   }
   const data = payload && payload.data;
   if (!data || !Array.isArray(data.records) || !Array.isArray(data.categories)) {
-    showToast('这个文件不像是小可秒记的备份（缺少 records / categories）', 'error', { duration: 5500 });
+    showToast('这不是小可秒记备份（缺少账目或分类）', 'error', { duration: 5500 });
     return;
   }
 
