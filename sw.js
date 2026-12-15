@@ -9,7 +9,7 @@
  * - HTML / JS / CSS：网络优先，保证在线时拿到最新代码；
  * - /icons/ 图片：缓存优先、后台更新，避免弱网下已缓存的猫图还要等网络。
  */
-const CACHE = 'xiaoke-miaojia-v166';
+const CACHE = 'xiaoke-miaojia-v167';
 
 // 这些是"骨架"，装的时候先塞进缓存，保证断网也能打开
 const CORE = [
@@ -25,7 +25,14 @@ const CORE = [
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting())
+    caches.open(CACHE).then((cache) => Promise.all(CORE.map((url) => {
+      const target = new URL(url, self.location.href).href;
+      return fetch(target, { cache: 'reload' })
+        .then((res) => {
+          if (!res || !res.ok) throw new Error('预缓存失败：' + url);
+          return cache.put(target, res);
+        });
+    }))).then(() => self.skipWaiting())
   );
 });
 
@@ -66,7 +73,7 @@ self.addEventListener('fetch', (e) => {
   }
 
   e.respondWith(
-    fetch(req)
+    fetch(req, { cache: 'no-store' })
       .then((res) => {
         if (res && res.ok) {
           const clone = res.clone();
