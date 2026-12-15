@@ -625,6 +625,7 @@ const state = {
   editingCatParent: '', // 编辑/新增的是哪个父分类下的二级分类（空 = 顶级）
   editingRecordId: null,       // 当前编辑的记账条目ID
   editingRecordCategory: null, // 编辑弹窗里选中的分类
+  editingRecordKind: 'expense', // 编辑弹窗当前只展示原记录的收支分类
   editingRecordSubcat: '',     // 编辑弹窗里选中的二级分类
   editingStore: null,          // 编辑中的条目在哪个表（现在只有 'records'）
   editDate: 0,                 // 编辑已有条目时选中的自然日；保存时保留原记录时分秒
@@ -722,7 +723,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v160';
+const BUILD_VERSION = 'v161';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -925,7 +926,10 @@ function evalAmountExpr(expr) {
 function commitAmountExpr() {
   const expr = state.amountExpr;
   const val = evalAmountExpr(expr);
-  if (isNaN(val)) { const v = $('#amount-view'); if (v) v.textContent = expr || '0'; return; }
+  if (isNaN(val)) {
+    showToast('金额格式不对，检查一下', 'warning');
+    return;
+  }
   const el = $('#exp-amount');
   if (el) el.value = String(val);
   // 用过多步运算（有 + 或 -）时，先告诉用户算出来是多少，否则"32+18 存成 50"会让人懵
@@ -1716,8 +1720,12 @@ async function submitExpenseCard() {
   if (cardSaving) return;
   const amount = parseFloat($('#exp-amount').value);
   const remark = $('#exp-remark').value.trim();
-  if (isNaN(amount) || amount < 0) {
+  if (isNaN(amount)) {
     showToast('金额好像不对，检查一下', 'warning');
+    return;
+  }
+  if (amount < 0) {
+    showToast('金额不能小于 0，请检查加减顺序', 'warning', { duration: 4200 });
     return;
   }
   const cat = topCatsOfType('expense').find((c) => c.name === state.selectedCat);
@@ -3140,12 +3148,14 @@ async function deleteRecord(record, ask = true) {
 function openEditRecordModal(record) {
   state.editingRecordId = record.id;
   state.editingStore = 'records';
+  state.editingRecordKind = record.kind === 'income' ? 'income' : 'expense';
   state.editingRecordCategory = record.category || '';
   state.editingRecordSubcat = record.subcategory || '';
   state.editDate = dayKey(record.date || Date.now());
   syncEditDateRows();
 
   $('#record-modal .modal-title').textContent = '编辑记账';
+  $('#edit-cat-label').textContent = state.editingRecordKind === 'income' ? '收入分类' : '支出分类';
   $('#edit-amount').value = record.amount;
   syncAmountWidth($('#edit-amount'));
   $('#edit-remark').value = record.remark || '';
@@ -3155,15 +3165,12 @@ function openEditRecordModal(record) {
   focusIfDesktop($('#edit-amount'));
 }
 
-// 弹窗里的分类 chips：支出分类 + 收入分类
+// 编辑弹窗只展示原记录所属的收支分类，不能在支出记录里混入收入分类。
 function renderEditCats() {
   const box = $('#edit-cats');
   box.innerHTML = '';
-  // 支出分类 + 收入分类都列出来，选哪个就等于把这笔改成支出 / 收入
-  const list = [
-    ...topCatsOfKind('expense').map((c) => ({ name: c.name, icon: c.icon, kind: 'expense' })),
-    ...topCatsOfKind('income').map((c) => ({ name: c.name, icon: c.icon, kind: 'income' })),
-  ];
+  const kind = state.editingRecordKind === 'income' ? 'income' : 'expense';
+  const list = topCatsOfKind(kind).map((c) => ({ name: c.name, icon: c.icon, kind }));
 
   list.forEach((c) => {
     const chip = document.createElement('button');
@@ -3212,6 +3219,7 @@ function closeRecordModal() {
   $('#record-modal').classList.add('hidden');
   state.editingRecordId = null;
   state.editingRecordCategory = null;
+  state.editingRecordKind = 'expense';
   state.editingRecordSubcat = '';
   state.editingStore = null;
 }
@@ -3223,15 +3231,20 @@ async function handleSaveRecord() {
   const amount = parseFloat($('#edit-amount').value);
   const remark = $('#edit-remark').value.trim();
 
-  if (isNaN(amount) || amount < 0) { showToast('金额好像不对，检查一下', 'warning'); return; }
+  if (isNaN(amount)) { showToast('金额好像不对，检查一下', 'warning'); return; }
+  if (amount < 0) { showToast('金额不能小于 0，请检查加减顺序', 'warning', { duration: 4200 }); return; }
   if (!category) { showToast('选一个分类吧', 'warning'); return; }
 
   const old = (await dbGetAll(store)).find((r) => r.id === id);
   if (!old) { closeRecordModal(); return; }
 
-  // 选了哪个分类，就把这笔的收支也定成那个分类的收支
-  const catOf = topCatsOfType('expense').find((c) => c.name === category);
-  const kind = catOf && catOf.kind === 'income' ? 'income' : 'expense';
+  // 编辑弹窗按原记录类型只展示对应分类，保存时也保持原收支类型。
+  const kind = state.editingRecordKind === 'income' ? 'income' : 'expense';
+  const catOf = topCatsOfKind(kind).find((c) => c.name === category);
+  if (!catOf) {
+    showToast(`请选择${kind === 'income' ? '收入' : '支出'}分类`, 'warning');
+    return;
+  }
 
   hideUndo();
   let learned = null;

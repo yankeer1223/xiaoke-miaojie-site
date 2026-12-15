@@ -2358,7 +2358,8 @@ body.kb-open {
   font-size: var(--fs-14);
   line-height: 1.45;
   box-shadow: var(--shadow-pop);
-  z-index: 20;
+  /* 校验提示必须在底部输入卡、编辑弹窗和确认弹窗之上。 */
+  z-index: 140;
 }
 .undo-toast.hidden {
   display: none;
