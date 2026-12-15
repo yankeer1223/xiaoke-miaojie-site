@@ -2482,6 +2482,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && appDialogResolve) {
     e.preventDefault();
     finishAppDialog(false);
+  } else if (e.key === 'Escape' && csvImportState && !csvImportState.busy) {
+    e.preventDefault();
+    closeCsvImportModal();
   }
 });
 
@@ -6952,6 +6955,418 @@ async function restoreBackup(payload) {
   await renderMine();
 }
 
+/* ---------- 9.4 通用 CSV 导入 ---------- */
+let csvImportState = null;
+
+async function decodeCsvFileText(file) {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
+  } catch (err) {
+    try {
+      return new TextDecoder('gb18030').decode(bytes).replace(/^\uFEFF/, '');
+    } catch (fallbackErr) {
+      return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+    }
+  }
+}
+
+function csvColumnLabel(index) {
+  if (!csvImportState || index == null || index < 0) return '未选择';
+  const name = csvImportState.parsed.header[index];
+  return name ? name : `第 ${index + 1} 列`;
+}
+
+function csvTypeRuleLabel(mapping) {
+  if (!mapping) return '未选择';
+  if (mapping.typeMode === 'column') return csvColumnLabel(mapping.type);
+  if (mapping.typeMode === 'sign') return '按金额正负';
+  if (mapping.typeMode === 'income') return '全部按收入';
+  return '全部按支出';
+}
+
+function fmtCsvDateTime(ts, time) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return time ? `${day} ${p(d.getHours())}:${p(d.getMinutes())}` : day;
+}
+
+function fillCsvSelect(select, options, value) {
+  if (!select) return;
+  select.innerHTML = options.map((item) => (
+    `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`
+  )).join('');
+  select.value = value == null ? '' : String(value);
+  if (select.value !== String(value == null ? '' : value)) select.value = options[0] ? options[0].value : '';
+}
+
+function populateCsvMappingControls() {
+  if (!csvImportState) return;
+  const { header } = csvImportState.parsed;
+  const m = csvImportState.mapping;
+  const columns = header.map((name, i) => ({
+    value: String(i),
+    label: `第 ${i + 1} 列${name ? `：${name}` : ''}`,
+  }));
+  fillCsvSelect($('#csv-map-date'), [
+    { value: '', label: '请选择日期 / 时间列' },
+    ...columns,
+  ], m.date == null || m.date < 0 ? '' : m.date);
+  fillCsvSelect($('#csv-map-amount'), [
+    { value: '', label: '请选择金额列' },
+    ...columns,
+  ], m.amount == null || m.amount < 0 ? '' : m.amount);
+  const typeValue = m.typeMode === 'column' && m.type != null && m.type >= 0
+    ? `col:${m.type}` : `__${m.typeMode || 'expense'}__`;
+  fillCsvSelect($('#csv-map-type'), [
+    { value: '__sign__', label: '按金额正负判断（负=支出，正=收入）' },
+    { value: '__expense__', label: '全部按支出' },
+    { value: '__income__', label: '全部按收入' },
+    ...columns.map((c) => ({ value: `col:${c.value}`, label: `按列判断：${c.label}` })),
+  ], typeValue);
+  fillCsvSelect($('#csv-map-category'), [
+    { value: '', label: '不导入分类（归入兜底分类）' },
+    ...columns,
+  ], m.category == null || m.category < 0 ? '' : m.category);
+  fillCsvSelect($('#csv-map-remark'), [
+    { value: '', label: '不导入备注' },
+    ...columns,
+  ], m.remark == null || m.remark < 0 ? '' : m.remark);
+  $('#csv-map-date-format').value = m.dateFormat || 'auto';
+}
+
+function refreshCsvImportPlan() {
+  if (!csvImportState) return;
+  const { parsed, mapping } = csvImportState;
+  csvImportState.plan = Core.buildCsvImportPlan({
+    header: parsed.header,
+    rows: parsed.rows,
+    mapping,
+    existingCategories: CATEGORIES,
+    existingRecords: csvImportState.existingRecords,
+    dataRowOffset: parsed.headerRowIndex + 2,
+  });
+  renderCsvImportModal();
+}
+
+function renderCsvImportModal() {
+  if (!csvImportState) return;
+  const { parsed, mapping, plan } = csvImportState;
+  $('#csv-import-file-meta').textContent =
+    `${csvImportState.fileName} · ${plan.totalRows} 行数据`;
+
+  const pairs = [
+    ['时间', csvColumnLabel(mapping.date)],
+    ['金额', csvColumnLabel(mapping.amount)],
+    ['收支', csvTypeRuleLabel(mapping)],
+    ['分类', mapping.category >= 0 ? csvColumnLabel(mapping.category) : '不导入'],
+    ['备注', mapping.remark >= 0 ? csvColumnLabel(mapping.remark) : '不导入'],
+  ];
+  $('#csv-import-recognized').innerHTML = pairs.map(([label, value]) => `
+    <div class="csv-map-pair"><b>${label}</b><i>←</i><span>${escapeHtml(value)}</span></div>`).join('');
+
+  const showMapping = !!csvImportState.showMapping;
+  const toggle = $('#csv-mapping-toggle');
+  toggle.textContent = showMapping ? '收起字段设置' : '调整字段';
+  toggle.setAttribute('aria-expanded', showMapping ? 'true' : 'false');
+  $('#csv-mapping-panel').classList.toggle('hidden', !showMapping);
+
+  const typeBox = $('#csv-type-values');
+  if (mapping.typeMode === 'column' && plan.typeValues && plan.typeValues.length) {
+    typeBox.classList.remove('hidden');
+    typeBox.innerHTML = '<div class="csv-type-values-title">确认收支值</div>'
+      + plan.typeValues.map((item) => {
+        const opts = [
+          ['', '请选择'],
+          ['expense', '支出'],
+          ['income', '收入'],
+          ['ignore', '忽略'],
+        ].map(([value, label]) => (
+          `<option value="${value}"${item.assignment === value ? ' selected' : ''}>${label}</option>`
+        )).join('');
+        return `
+          <div class="csv-type-value-row">
+            <span class="csv-type-value-name">${escapeHtml(item.value)}</span>
+            <select data-csv-type-value="${escapeHtml(item.value)}">${opts}</select>
+            <span class="csv-type-value-count">${item.count} 条</span>
+          </div>`;
+      }).join('');
+  } else {
+    typeBox.classList.add('hidden');
+    typeBox.innerHTML = '';
+  }
+
+  const chips = [
+    `<span class="csv-import-chip">有效 ${plan.validCount} 条</span>`,
+    `<span class="csv-import-chip">支出 ${plan.expenseCount}</span>`,
+    `<span class="csv-import-chip">收入 ${plan.incomeCount}</span>`,
+  ];
+  if (plan.duplicateCount) chips.push(`<span class="csv-import-chip warn">重复跳过 ${plan.duplicateCount}</span>`);
+  if (plan.invalidCount) chips.push(`<span class="csv-import-chip danger">无效 ${plan.invalidCount} 行</span>`);
+  if (plan.ignoredCount) chips.push(`<span class="csv-import-chip">忽略 ${plan.ignoredCount} 条</span>`);
+  const detail = [];
+  if (plan.minDate && plan.maxDate) {
+    detail.push(`时间：${fmtCsvDateTime(plan.minDate, false)} 至 ${fmtCsvDateTime(plan.maxDate, false)}`);
+  }
+  detail.push(`分类：复用 ${plan.reusedCategoryCount} 个 · 新增 ${plan.newCategories.length} 个`);
+  if (plan.toInsert.length !== plan.validCount) {
+    detail.push(`本次可导入 ${plan.toInsert.length} 条`);
+  }
+  const warnings = [...(plan.errors || [])];
+  if (plan.unknownTypeValues && plan.unknownTypeValues.length) {
+    warnings.push(`有 ${plan.unknownTypeValues.length} 个收支值需要确认`);
+  }
+  if (!plan.errors.length && !plan.unknownTypeValues.length && !plan.validCount) {
+    warnings.push('没有解析到有效记录，请检查字段映射和日期格式');
+  }
+  if (plan.validCount && !plan.toInsert.length) {
+    warnings.push('这些记录已经全部导入过，无需重复导入');
+  }
+  if (plan.invalidSamples && plan.invalidSamples.length) {
+    warnings.push('无效示例：' + plan.invalidSamples.slice(0, 3)
+      .map((item) => `第 ${item.rowNumber} 行（${item.reason}）`).join('；'));
+  }
+  $('#csv-import-summary').innerHTML = `
+    <div class="csv-import-metrics">${chips.join('')}</div>
+    <div class="csv-import-detail">${detail.map(escapeHtml).join('<br>')}</div>
+    ${warnings.length ? `<div class="csv-import-warning">${warnings.map(escapeHtml).join('<br>')}</div>` : ''}`;
+
+  const preview = plan.records.slice(0, 3);
+  $('#csv-import-preview').innerHTML = preview.length
+    ? preview.map((r) => {
+      const isIncome = r.kind === 'income';
+      const remark = r.remark ? r.remark.replace(/\s+/g, ' ') : '无备注';
+      return `
+        <div class="csv-preview-row">
+          <div class="csv-preview-top">
+            <span>${isIncome ? '收入' : '支出'} · ${escapeHtml(r.category)}</span>
+            <span class="csv-preview-amount ${isIncome ? 'income' : 'expense'}">${isIncome ? '+' : '-'}¥${fmtAmount(r.amount)}</span>
+          </div>
+          <div class="csv-preview-sub">
+            <span>${fmtCsvDateTime(r.date, true)}</span>
+            <span class="csv-preview-remark">${escapeHtml(remark)}</span>
+          </div>
+        </div>`;
+    }).join('')
+    : '<div class="csv-preview-empty">映射正确后会在这里显示前 3 条预览</div>';
+
+  const confirm = $('#csv-import-confirm');
+  confirm.disabled = !!csvImportState.busy || !plan.ready;
+  confirm.textContent = csvImportState.busy ? '正在导入…' : '确认导入';
+}
+
+async function startCsvImport(file) {
+  try {
+    const text = await decodeCsvFileText(file);
+    const parsed = Core.parseCsvText(text);
+    if (parsed.header.length < 2) {
+      showToast('没识别到 CSV 表头，请确认文件格式', 'error', { duration: 5000 });
+      return;
+    }
+    if (!parsed.rows.length) {
+      showToast('文件里没有可导入的数据行', 'info', { duration: 4000 });
+      return;
+    }
+    const mapping = Core.guessCsvMapping(parsed.header, parsed.rows);
+    const existingRecords = await dbGetAll('records');
+    const plan = Core.buildCsvImportPlan({
+      header: parsed.header,
+      rows: parsed.rows,
+      mapping,
+      existingCategories: CATEGORIES,
+      existingRecords,
+      dataRowOffset: parsed.headerRowIndex + 2,
+    });
+    csvImportState = {
+      fileName: file.name || '账单.csv',
+      parsed,
+      mapping,
+      existingRecords,
+      plan,
+      busy: false,
+      showMapping: !!(mapping.needsConfirmation || plan.errors.length || plan.unknownTypeValues.length),
+    };
+    populateCsvMappingControls();
+    renderCsvImportModal();
+    $('#csv-import-modal').classList.remove('hidden');
+  } catch (err) {
+    console.error('CSV 读取失败', err);
+    showToast('CSV 读取失败：' + errDetail(err), 'error', { duration: 5000 });
+  }
+}
+
+function closeCsvImportModal(force) {
+  if (!csvImportState || (csvImportState.busy && !force)) return;
+  $('#csv-import-modal').classList.add('hidden');
+  csvImportState = null;
+}
+
+const CSV_CATEGORY_ICONS = {
+  日用: '🧴',
+  服饰: '👕',
+  小宝: '👶',
+  家庭: '👪',
+  宠物: '🐾',
+  美容: '💄',
+  住房: '🏠',
+  通讯: '📱',
+  礼品: '🎁',
+  学习: '📚',
+  '红包（支出）': '🧧',
+  妈妈还钱: '💸',
+  香雪资助: '💰',
+  创业: '💼',
+  办公: '💻',
+  运动: '🏃',
+  购物退款: '🔁',
+  闲鱼: '♻️',
+  航哥: '👤',
+  分红: '📈',
+  礼金: '🧧',
+  奖金: '🏆',
+};
+
+function csvCategoryIcon(name, kind) {
+  if (CSV_CATEGORY_ICONS[name]) return CSV_CATEGORY_ICONS[name];
+  const icons = suggestIconsForName(name);
+  if (icons && icons.length) return icons[0];
+  return kind === 'income' ? '📥' : '📦';
+}
+
+function buildCsvCategoryRows(newCategories, categories) {
+  const out = [];
+  ['expense', 'income'].forEach((kind) => {
+    const list = (newCategories || []).filter((c) => c.kind === kind)
+      .slice()
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    if (!list.length) return;
+    const tops = (categories || []).filter((c) => c && !c.parent
+      && (c.type || 'expense') === 'expense'
+      && ((c.kind || 'expense') === kind))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const fallbackNames = kind === 'income' ? ['其他收入', '其他'] : ['其他'];
+    let fallbackAt = -1;
+    fallbackNames.some((name) => {
+      fallbackAt = tops.findIndex((c) => c.name === name);
+      return fallbackAt >= 0;
+    });
+    const insertAt = fallbackAt >= 0 ? fallbackAt : tops.length;
+    const lower = insertAt > 0 ? (Number(tops[insertAt - 1].order) || 0) : 0;
+    const upperRaw = insertAt < tops.length ? Number(tops[insertAt].order) : NaN;
+    const upper = Number.isFinite(upperRaw) && upperRaw > lower
+      ? upperRaw : lower + list.length + 1;
+    const step = (upper - lower) / (list.length + 1);
+    list.forEach((item, i) => {
+      out.push({
+        name: item.name,
+        icon: csvCategoryIcon(item.name, kind),
+        keywords: [],
+        order: lower + step * (i + 1),
+        type: 'expense',
+        kind,
+      });
+    });
+  });
+  return out;
+}
+
+function dbApplyCsvImport(records, categories) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const tx = d.transaction(['records', 'categories'], 'readwrite');
+    const recordStore = tx.objectStore('records');
+    const categoryStore = tx.objectStore('categories');
+    const recordIds = [];
+    const categoryIds = [];
+    (categories || []).forEach((cat) => {
+      const req = categoryStore.add(cat);
+      req.onsuccess = () => categoryIds.push(req.result);
+    });
+    (records || []).forEach((rec) => {
+      const req = recordStore.add(rec);
+      req.onsuccess = () => recordIds.push(req.result);
+    });
+    tx.oncomplete = () => {
+      noteBackupMutation('records');
+      resolve({ recordIds, categoryIds });
+    };
+    tx.onerror = () => reject(tx.error || new Error('导入写入失败'));
+    tx.onabort = () => reject(tx.error || new Error('导入已取消'));
+  }));
+}
+
+function dbUndoCsvImport(result) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const tx = d.transaction(['records', 'categories'], 'readwrite');
+    const recordStore = tx.objectStore('records');
+    const categoryStore = tx.objectStore('categories');
+    ((result && result.recordIds) || []).forEach((id) => recordStore.delete(id));
+    ((result && result.categoryIds) || []).forEach((id) => categoryStore.delete(id));
+    tx.oncomplete = () => {
+      noteBackupMutation('records');
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error || new Error('撤销导入失败'));
+    tx.onabort = () => reject(tx.error || new Error('撤销导入被中断'));
+  }));
+}
+
+async function refreshAfterCsvImport() {
+  await renderMine();
+  await renderDetail();
+  if ($('#page-stats').classList.contains('active')) await renderStats();
+}
+
+async function confirmCsvImport() {
+  if (!csvImportState || csvImportState.busy) return;
+  const st = csvImportState;
+  const existingRecords = await dbGetAll('records');
+  const categories = await dbGetAll('categories');
+  const plan = Core.buildCsvImportPlan({
+    header: st.parsed.header,
+    rows: st.parsed.rows,
+    mapping: st.mapping,
+    existingCategories: categories,
+    existingRecords,
+    dataRowOffset: st.parsed.headerRowIndex + 2,
+  });
+  st.plan = plan;
+  if (!plan.ready) {
+    st.showMapping = true;
+    renderCsvImportModal();
+    return;
+  }
+  st.busy = true;
+  renderCsvImportModal();
+  let result;
+  try {
+    const categoryRows = buildCsvCategoryRows(plan.newCategories, categories);
+    result = await dbApplyCsvImport(plan.toInsert, categoryRows);
+  } catch (err) {
+    console.error('CSV 导入失败', err);
+    st.busy = false;
+    renderCsvImportModal();
+    showToast('导入失败：' + errDetail(err), 'error', { duration: 6000 });
+    return;
+  }
+  st.busy = false;
+  closeCsvImportModal(true);
+  try {
+    await refreshAfterCsvImport();
+  } catch (err) {
+    console.error('CSV 导入后刷新失败', err);
+    showToast('数据已导入，但页面刷新失败，请刷新页面', 'warning', { duration: 5000 });
+  }
+  const parts = [`已导入 ${plan.insertCount} 条`];
+  if (plan.newCategories.length) parts.push(`新增 ${plan.newCategories.length} 个分类`);
+  if (plan.duplicateCount) parts.push(`跳过 ${plan.duplicateCount} 条重复`);
+  showUndo(parts.join('，'), async () => {
+    await dbUndoCsvImport(result);
+    await refreshAfterCsvImport();
+  }, { duration: 6000 });
+}
+
 async function renderMine() {
   const [bills, notes] = await Promise.all([
     dbGetAll('records'), dbGetAll('notes'),
@@ -7078,6 +7493,69 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
       const file = e.target.files && e.target.files[0];
       e.target.value = ''; // 同一个文件连选两次也要能触发
       if (file) await importBackup(file);
+    });
+    $('#csv-import-btn').addEventListener('click', () => $('#csv-import-file').click());
+    $('#csv-import-file').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (file) await startCsvImport(file);
+    });
+    $('#csv-mapping-toggle').addEventListener('click', () => {
+      if (!csvImportState) return;
+      csvImportState.showMapping = !csvImportState.showMapping;
+      renderCsvImportModal();
+    });
+    $('#csv-map-date').addEventListener('change', (e) => {
+      if (!csvImportState) return;
+      csvImportState.mapping.date = e.target.value === '' ? null : Number(e.target.value);
+      refreshCsvImportPlan();
+    });
+    $('#csv-map-amount').addEventListener('change', (e) => {
+      if (!csvImportState) return;
+      csvImportState.mapping.amount = e.target.value === '' ? null : Number(e.target.value);
+      refreshCsvImportPlan();
+    });
+    $('#csv-map-type').addEventListener('change', (e) => {
+      if (!csvImportState) return;
+      const value = e.target.value;
+      if (value.indexOf('col:') === 0) {
+        csvImportState.mapping.typeMode = 'column';
+        csvImportState.mapping.type = Number(value.slice(4));
+      } else {
+        csvImportState.mapping.typeMode = value.replace(/^__|__$/g, '');
+        csvImportState.mapping.type = null;
+      }
+      refreshCsvImportPlan();
+    });
+    $('#csv-map-category').addEventListener('change', (e) => {
+      if (!csvImportState) return;
+      csvImportState.mapping.category = e.target.value === '' ? null : Number(e.target.value);
+      refreshCsvImportPlan();
+    });
+    $('#csv-map-remark').addEventListener('change', (e) => {
+      if (!csvImportState) return;
+      csvImportState.mapping.remark = e.target.value === '' ? null : Number(e.target.value);
+      refreshCsvImportPlan();
+    });
+    $('#csv-map-date-format').addEventListener('change', (e) => {
+      if (!csvImportState) return;
+      csvImportState.mapping.dateFormat = e.target.value;
+      refreshCsvImportPlan();
+    });
+    $('#csv-type-values').addEventListener('change', (e) => {
+      if (!csvImportState) return;
+      const select = e.target.closest('select[data-csv-type-value]');
+      if (!select) return;
+      const raw = select.dataset.csvTypeValue;
+      if (!csvImportState.mapping.typeValues) csvImportState.mapping.typeValues = {};
+      if (select.value) csvImportState.mapping.typeValues[raw] = select.value;
+      else delete csvImportState.mapping.typeValues[raw];
+      refreshCsvImportPlan();
+    });
+    $('#csv-import-cancel').addEventListener('click', () => closeCsvImportModal());
+    $('#csv-import-confirm').addEventListener('click', confirmCsvImport);
+    $('#csv-import-modal').addEventListener('click', (e) => {
+      if (e.target === $('#csv-import-modal')) closeCsvImportModal();
     });
 
     // 「我的」页：提醒

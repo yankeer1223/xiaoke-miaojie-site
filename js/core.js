@@ -649,6 +649,489 @@
     return crossed.length ? crossed[0] : null;
   }
 
+  /* ---------- 通用 CSV 导入 ---------- */
+  const CSV_FIELD_ALIASES = {
+    date: ['交易时间', '记账时间', '消费时间', '交易日期', '记账日期', '时间', '日期', 'datetime', 'date', 'time'],
+    amount: ['交易金额', '金额(元)', '金额（元）', '金额', 'amount', 'money'],
+    type: ['收支类型', '收入/支出', '收/支', '收支', '方向', '交易类型', '类型', 'direction', 'type'],
+    category: ['账单分类', '分类名称', '分类', '类别', 'category'],
+    remark: ['商品说明', '备注', '说明', '摘要', '描述', '内容', 'remark', 'note', 'memo'],
+  };
+
+  function csvHeaderNorm(value) {
+    return String(value == null ? '' : value)
+      .replace(/^\uFEFF/, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[\s:：]/g, '');
+  }
+
+  function csvHeaderScore(field, value) {
+    const norm = csvHeaderNorm(value);
+    if (!norm) return 0;
+    const aliases = CSV_FIELD_ALIASES[field] || [];
+    let best = 0;
+    aliases.forEach((alias, idx) => {
+      const a = csvHeaderNorm(alias);
+      if (!a) return;
+      if (norm === a) best = Math.max(best, 100 - idx);
+      else if (norm.includes(a)) best = Math.max(best, 60 - idx);
+    });
+    return best;
+  }
+
+  function parseCsvMatrix(text, delimiter) {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let quoted = false;
+    const s = String(text == null ? '' : text);
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quoted) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') {
+            cell += '"';
+            i++;
+          } else {
+            quoted = false;
+          }
+        } else if (ch === '\r') {
+          if (s[i + 1] === '\n') i++;
+          cell += '\n';
+        } else {
+          cell += ch;
+        }
+      } else if (ch === '"' && cell === '') {
+        quoted = true;
+      } else if (ch === delimiter) {
+        row.push(cell);
+        cell = '';
+      } else if (ch === '\n') {
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = '';
+      } else if (ch !== '\r') {
+        cell += ch;
+      }
+    }
+    if (cell !== '' || row.length) {
+      row.push(cell);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function detectCsvDelimiter(text) {
+    const candidates = [',', '\t', ';', '|'];
+    let best = { delimiter: ',', score: -Infinity };
+    candidates.forEach((delimiter) => {
+      const rows = parseCsvMatrix(text, delimiter)
+        .filter((row) => row.some((cell) => String(cell).trim() !== ''))
+        .slice(0, 30);
+      if (!rows.length) return;
+      const counts = new Map();
+      rows.forEach((row) => counts.set(row.length, (counts.get(row.length) || 0) + 1));
+      let modeWidth = 1;
+      let modeCount = 0;
+      counts.forEach((count, width) => {
+        if (count > modeCount || (count === modeCount && width > modeWidth)) {
+          modeWidth = width;
+          modeCount = count;
+        }
+      });
+      const score = modeWidth > 1
+        ? modeWidth * 10 + (modeCount / rows.length) * 5 + (delimiter === ',' ? 0.2 : 0)
+        : -1;
+      if (score > best.score) best = { delimiter, score };
+    });
+    return best.delimiter;
+  }
+
+  function locateCsvHeaderIndex(matrix) {
+    let bestIndex = 0;
+    let bestFields = -1;
+    const limit = Math.min(matrix.length, 15);
+    for (let i = 0; i < limit; i++) {
+      const fields = Object.keys(CSV_FIELD_ALIASES).filter((field) => matrix[i]
+        .some((cell) => csvHeaderScore(field, cell) > 0)).length;
+      if (fields > bestFields) {
+        bestFields = fields;
+        bestIndex = i;
+      }
+      if (fields === Object.keys(CSV_FIELD_ALIASES).length) break;
+    }
+    return bestFields >= 2 ? bestIndex : 0;
+  }
+
+  function parseCsvText(text, delimiter) {
+    const source = String(text == null ? '' : text).replace(/^\uFEFF/, '');
+    const chosen = delimiter || detectCsvDelimiter(source);
+    const matrix = parseCsvMatrix(source, chosen)
+      .filter((row) => row.some((cell) => String(cell).trim() !== ''));
+    if (!matrix.length) return { header: [], rows: [], delimiter: chosen, headerRowIndex: 0 };
+    const headerRowIndex = locateCsvHeaderIndex(matrix);
+    const header = matrix[headerRowIndex].map((cell) => String(cell == null ? '' : cell).trim());
+    const rows = matrix.slice(headerRowIndex + 1).map((row) => (
+      header.map((_, i) => (row[i] == null ? '' : String(row[i])))
+    ));
+    return { header, rows, delimiter: chosen, headerRowIndex };
+  }
+
+  function buildCsvLocalDate(y, m, d, h, mi, s) {
+    const yy = Number(y);
+    const mm = Number(m);
+    const dd = Number(d);
+    const hh = Number(h || 0);
+    const ii = Number(mi || 0);
+    const ss = Number(s || 0);
+    if (![yy, mm, dd, hh, ii, ss].every(Number.isInteger)) return NaN;
+    if (hh < 0 || hh > 23 || ii < 0 || ii > 59 || ss < 0 || ss > 59) return NaN;
+    const dt = new Date(yy, mm - 1, dd, hh, ii, ss);
+    if (dt.getFullYear() !== yy || dt.getMonth() !== mm - 1 || dt.getDate() !== dd
+      || dt.getHours() !== hh || dt.getMinutes() !== ii || dt.getSeconds() !== ss) return NaN;
+    return dt.getTime();
+  }
+
+  function parseCsvDate(value, format) {
+    const raw = normalizeInput(String(value == null ? '' : value)).trim();
+    if (!raw) return NaN;
+    const mode = format || 'auto';
+    if (mode === 'auto' && /^\d{4}-\d{2}-\d{2}T/.test(raw)
+      && /(?:Z|[+-]\d{2}:?\d{2})$/.test(raw)) {
+      const t = Date.parse(raw);
+      return Number.isFinite(t) ? t : NaN;
+    }
+    let m;
+    if (mode === 'auto' || mode === 'ymd') {
+      m = raw.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\s*(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+      if (!m) {
+        m = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+      }
+      if (!m && mode === 'auto') {
+        m = raw.match(/^(\d{4})(\d{2})(\d{2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+      }
+      if (m) return buildCsvLocalDate(m[1], m[2], m[3], m[4], m[5], m[6]);
+    }
+    if (mode === 'mdy' || mode === 'dmy') {
+      m = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+      if (!m) return NaN;
+      const month = mode === 'mdy' ? m[1] : m[2];
+      const day = mode === 'mdy' ? m[2] : m[1];
+      return buildCsvLocalDate(m[3], month, day, m[4], m[5], m[6]);
+    }
+    return NaN;
+  }
+
+  function parseCsvAmount(value) {
+    let s = normalizeInput(String(value == null ? '' : value)).trim();
+    if (!s) return NaN;
+    let parenNegative = false;
+    if (/^\(.*\)$/.test(s)) {
+      parenNegative = true;
+      s = s.slice(1, -1).trim();
+    }
+    s = s.replace(/[¥￥$€£,\s，]/g, '').replace(/元$/, '');
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s)) return NaN;
+    let n = Number(s);
+    if (!Number.isFinite(n)) return NaN;
+    if (parenNegative) n = -n;
+    return n;
+  }
+
+  function normalizeCsvDirection(value) {
+    const raw = normalizeInput(String(value == null ? '' : value)).trim().toLowerCase();
+    if (!raw) return '';
+    if (['支出', '支', '消费', '付款', 'expense', 'debit', 'out', '-'].includes(raw)) return 'expense';
+    if (['收入', '收', '收款', '入账', 'income', 'credit', 'in', '+'].includes(raw)) return 'income';
+    return '';
+  }
+
+  function csvSampleValues(rows, col, limit) {
+    if (col == null || col < 0) return [];
+    return (rows || []).slice(0, limit || 30)
+      .map((row) => String(row[col] == null ? '' : row[col]).trim())
+      .filter(Boolean);
+  }
+
+  function guessCsvMapping(header, rows) {
+    const hs = Array.isArray(header) ? header : [];
+    const rs = Array.isArray(rows) ? rows : [];
+    const used = new Set();
+    function pick(field) {
+      let bestIdx = null;
+      let bestScore = 0;
+      hs.forEach((cell, idx) => {
+        if (used.has(idx)) return;
+        let score = csvHeaderScore(field, cell);
+        if (!score) return;
+        if (field === 'date') {
+          const samples = csvSampleValues(rs, idx, 20);
+          if (samples.length) {
+            const ok = samples.filter((v) => Number.isFinite(parseCsvDate(v, 'auto'))).length;
+            score += Math.round((ok / samples.length) * 40);
+            if (!ok) score -= 80;
+          }
+        } else if (field === 'amount') {
+          const samples = csvSampleValues(rs, idx, 20);
+          if (samples.length) {
+            const ok = samples.filter((v) => Number.isFinite(parseCsvAmount(v))).length;
+            score += Math.round((ok / samples.length) * 40);
+            if (!ok) score -= 80;
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = idx;
+        }
+      });
+      return bestIdx;
+    }
+    const date = pick('date');
+    if (date != null) used.add(date);
+    const amount = pick('amount');
+    if (amount != null) used.add(amount);
+    const type = pick('type');
+    if (type != null) used.add(type);
+    const category = pick('category');
+    if (category != null) used.add(category);
+    const remark = pick('remark');
+    if (remark != null) used.add(remark);
+
+    let typeMode = type != null ? 'column' : 'expense';
+    if (type == null && amount != null) {
+      const nums = csvSampleValues(rs, amount, 50).map(parseCsvAmount).filter(Number.isFinite);
+      if (nums.some((n) => n < 0)) typeMode = 'sign';
+    }
+    const warnings = [];
+    if (date == null) warnings.push('没有自动认出日期 / 时间列');
+    if (amount == null) warnings.push('没有自动认出金额列');
+    if (type == null) {
+      warnings.push(typeMode === 'sign'
+        ? '没有收支列，当前按金额正负判断，请确认'
+        : '没有收支列，当前暂按全部支出处理，请确认');
+    }
+    return {
+      date,
+      amount,
+      type,
+      typeMode,
+      category,
+      remark,
+      dateFormat: 'auto',
+      typeValues: {},
+      needsConfirmation: warnings.length > 0,
+      warnings,
+    };
+  }
+
+  function csvRecordFingerprint(record) {
+    const r = record || {};
+    const amount = Math.round((Number(r.amount) || 0) * 100) / 100;
+    return [
+      r.kind === 'income' ? 'income' : 'expense',
+      Number(r.date) || 0,
+      amount.toFixed(2),
+      String(r.category || '').trim(),
+      String(r.subcategory || '').trim(),
+      String(r.remark || '').trim(),
+    ].join('|');
+  }
+
+  function buildCsvImportPlan({
+    header,
+    rows,
+    mapping,
+    existingCategories,
+    existingRecords,
+    dataRowOffset,
+  } = {}) {
+    const hs = Array.isArray(header) ? header : [];
+    const rs = Array.isArray(rows) ? rows : [];
+    const map = mapping || {};
+    const dateCol = Number.isInteger(map.date) && map.date >= 0 ? map.date : -1;
+    const amountCol = Number.isInteger(map.amount) && map.amount >= 0 ? map.amount : -1;
+    const categoryCol = Number.isInteger(map.category) && map.category >= 0 ? map.category : -1;
+    const remarkCol = Number.isInteger(map.remark) && map.remark >= 0 ? map.remark : -1;
+    const typeMode = ['column', 'sign', 'expense', 'income'].includes(map.typeMode)
+      ? map.typeMode : 'expense';
+    const typeCol = typeMode === 'column' && Number.isInteger(map.type) && map.type >= 0
+      ? map.type : -1;
+    const errors = [];
+    if (dateCol < 0) errors.push('请选择日期 / 时间列');
+    if (amountCol < 0) errors.push('请选择金额列');
+    if (typeMode === 'column' && typeCol < 0) errors.push('请选择收支列，或改用其他收支规则');
+
+    const overrides = map.typeValues && typeof map.typeValues === 'object' ? map.typeValues : {};
+    const typeCounts = new Map();
+    if (typeMode === 'column' && typeCol >= 0) {
+      rs.forEach((row) => {
+        const raw = String(row[typeCol] == null ? '' : row[typeCol]).trim();
+        if (raw) typeCounts.set(raw, (typeCounts.get(raw) || 0) + 1);
+      });
+    }
+    const typeValues = Array.from(typeCounts.entries()).map(([value, count]) => {
+      const override = Object.prototype.hasOwnProperty.call(overrides, value) ? overrides[value] : '';
+      const validOverride = ['expense', 'income', 'ignore'].includes(override) ? override : '';
+      const assignment = validOverride || normalizeCsvDirection(value);
+      return { value, count, assignment, auto: !validOverride };
+    }).sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+    const unknownTypeValues = typeValues.filter((item) => !item.assignment);
+    const typeByRaw = new Map(typeValues.map((item) => [item.value, item.assignment]));
+
+    const cats = Array.isArray(existingCategories) ? existingCategories : [];
+    const topCats = cats.filter((c) => c && !c.parent
+      && (c.type || 'expense') === 'expense'
+      && ((c.kind || 'expense') === 'expense' || c.kind === 'income'));
+    const namesByKind = {
+      expense: new Set(topCats.filter((c) => (c.kind || 'expense') === 'expense').map((c) => c.name)),
+      income: new Set(topCats.filter((c) => c.kind === 'income').map((c) => c.name)),
+    };
+    const fallbackByKind = {
+      expense: '其他',
+      income: namesByKind.income.has('其他收入') ? '其他收入'
+        : (namesByKind.income.has('其他') ? '其他' : '其他收入'),
+    };
+    function resolveCategory(rawValue, kind) {
+      let name = String(rawValue == null ? '' : rawValue).trim().replace(/\s+/g, ' ');
+      if (!name) name = fallbackByKind[kind];
+      if (name === '其它') name = fallbackByKind[kind];
+      if (kind === 'income' && name === '其他'
+        && namesByKind.income.has('其他收入') && !namesByKind.income.has('其他')) {
+        name = '其他收入';
+      }
+      if (namesByKind[kind].has(name)) return { name, isNew: false };
+      const otherKind = kind === 'expense' ? 'income' : 'expense';
+      if (namesByKind[otherKind].has(name)) {
+        const alt = `${name}（${kind === 'expense' ? '支出' : '收入'}）`;
+        return { name: alt, isNew: !namesByKind[kind].has(alt) };
+      }
+      return { name, isNew: true };
+    }
+
+    const out = {
+      ready: false,
+      errors,
+      warnings: [],
+      totalRows: rs.filter((row) => (row || []).some((cell) => String(cell).trim() !== '')).length,
+      validCount: 0,
+      expenseCount: 0,
+      incomeCount: 0,
+      invalidCount: 0,
+      ignoredCount: 0,
+      duplicateCount: 0,
+      insertCount: 0,
+      insertExpenseCount: 0,
+      insertIncomeCount: 0,
+      minDate: 0,
+      maxDate: 0,
+      records: [],
+      toInsert: [],
+      newCategories: [],
+      reusedCategoryCount: 0,
+      typeValues,
+      unknownTypeValues,
+      invalidSamples: [],
+    };
+    if (errors.length) return out;
+
+    const existingFp = new Set((existingRecords || []).map(csvRecordFingerprint));
+    const newCatMap = new Map();
+    const reusedKeys = new Set();
+    const offset = Number.isFinite(Number(dataRowOffset)) ? Number(dataRowOffset) : 2;
+    const addInvalid = (rowNumber, reason) => {
+      out.invalidCount += 1;
+      if (out.invalidSamples.length < 5) out.invalidSamples.push({ rowNumber, reason });
+    };
+
+    rs.forEach((row, i) => {
+      if (!(row || []).some((cell) => String(cell).trim() !== '')) return;
+      const rowNumber = offset + i;
+      let kind = '';
+      if (typeMode === 'column') {
+        const rawType = String(row[typeCol] == null ? '' : row[typeCol]).trim();
+        if (!rawType) {
+          addInvalid(rowNumber, '收支为空');
+          return;
+        }
+        const assignment = typeByRaw.get(rawType) || '';
+        if (assignment === 'ignore') {
+          out.ignoredCount += 1;
+          return;
+        }
+        if (!assignment) {
+          addInvalid(rowNumber, '收支值未确认');
+          return;
+        }
+        kind = assignment;
+      }
+      const date = parseCsvDate(row[dateCol], map.dateFormat || 'auto');
+      if (!Number.isFinite(date)) {
+        addInvalid(rowNumber, '时间无法识别');
+        return;
+      }
+      const signedAmount = parseCsvAmount(row[amountCol]);
+      if (!Number.isFinite(signedAmount)) {
+        addInvalid(rowNumber, '金额无法识别');
+        return;
+      }
+      if (typeMode === 'sign') {
+        if (signedAmount === 0) {
+          addInvalid(rowNumber, '金额为 0');
+          return;
+        }
+        kind = signedAmount < 0 ? 'expense' : 'income';
+      } else if (typeMode === 'expense' || typeMode === 'income') {
+        kind = typeMode;
+      }
+      const amount = Math.round(Math.abs(signedAmount) * 100) / 100;
+      if (!(amount > 0)) {
+        addInvalid(rowNumber, '金额为 0');
+        return;
+      }
+      const rawCategory = categoryCol >= 0 ? row[categoryCol] : '';
+      const cat = resolveCategory(rawCategory, kind);
+      const remark = remarkCol >= 0 ? String(row[remarkCol] == null ? '' : row[remarkCol]).trim() : '';
+      const rec = {
+        amount,
+        remark,
+        category: cat.name,
+        kind,
+        date,
+      };
+      out.records.push(rec);
+      out.validCount += 1;
+      if (kind === 'income') out.incomeCount += 1;
+      else out.expenseCount += 1;
+      if (!out.minDate || date < out.minDate) out.minDate = date;
+      if (!out.maxDate || date > out.maxDate) out.maxDate = date;
+      if (existingFp.has(csvRecordFingerprint(rec))) {
+        out.duplicateCount += 1;
+        return;
+      }
+      out.toInsert.push(rec);
+      out.insertCount += 1;
+      if (kind === 'income') out.insertIncomeCount += 1;
+      else out.insertExpenseCount += 1;
+      const catKey = `${kind}|${cat.name}`;
+      if (cat.isNew) {
+        const prev = newCatMap.get(catKey);
+        if (prev) prev.count += 1;
+        else newCatMap.set(catKey, { name: cat.name, kind, count: 1 });
+      } else {
+        reusedKeys.add(catKey);
+      }
+    });
+    const kindRank = { expense: 0, income: 1 };
+    out.newCategories = Array.from(newCatMap.values())
+      .sort((a, b) => kindRank[a.kind] - kindRank[b.kind]
+        || b.count - a.count || a.name.localeCompare(b.name));
+    out.reusedCategoryCount = reusedKeys.size;
+    out.ready = out.toInsert.length > 0 && out.unknownTypeValues.length === 0;
+    return out;
+  }
+
   /* ---------- 本机偏好（只存"怎么看"，业务数据仍在 IndexedDB） ---------- */
   // 传一个 storage（浏览器里是 localStorage），测试时传假对象即可
   function createPrefs(storage) {
@@ -744,6 +1227,12 @@
     monthlyBudgetProgress,
     budgetHistoryAverages,
     crossedBudgetNode,
+    parseCsvText,
+    guessCsvMapping,
+    parseCsvDate,
+    parseCsvAmount,
+    normalizeCsvDirection,
+    buildCsvImportPlan,
     createPrefs,
   };
 });

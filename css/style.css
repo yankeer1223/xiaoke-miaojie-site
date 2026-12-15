@@ -2674,6 +2674,212 @@ body.kb-open {
   font-size: var(--fs-11);
   line-height: 1.5;
 }
+
+/* ===== 通用 CSV 导入 ===== */
+.csv-import-box { max-width: 480px; }
+.csv-import-file {
+  margin-bottom: 10px;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+.csv-import-recognized {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--sink-soft);
+}
+.csv-map-pair {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-12);
+}
+.csv-map-pair b {
+  flex-shrink: 0;
+  color: var(--text-2);
+  font-weight: 500;
+}
+.csv-map-pair i {
+  flex-shrink: 0;
+  color: var(--text-2);
+  font-style: normal;
+}
+.csv-map-pair span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-mapping-toggle {
+  margin-top: 8px;
+  padding: 6px 0;
+  border: none;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  font-size: var(--fs-12);
+  cursor: pointer;
+}
+.csv-mapping-panel {
+  display: grid;
+  gap: 9px;
+  margin-top: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--sink-soft);
+}
+.csv-mapping-panel.hidden { display: none; }
+.csv-map-row {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 9px;
+  align-items: center;
+}
+.csv-map-row label {
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+.csv-map-row select {
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-12);
+}
+.csv-type-values {
+  display: grid;
+  gap: 7px;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.csv-type-values.hidden { display: none; }
+.csv-type-values-title {
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+.csv-type-value-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 98px 46px;
+  gap: 7px;
+  align-items: center;
+  font-size: var(--fs-12);
+}
+.csv-type-value-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-type-value-row select { min-height: 32px; }
+.csv-type-value-count {
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  text-align: right;
+  white-space: nowrap;
+}
+.csv-import-summary {
+  margin-top: 13px;
+  font-size: var(--fs-13);
+  line-height: 1.55;
+}
+.csv-import-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+.csv-import-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--sink-soft);
+  color: var(--text-2);
+  font-size: var(--fs-11);
+}
+.csv-import-chip.warn {
+  background: rgba(244, 194, 113, 0.18);
+  color: #9B641C;
+}
+.csv-import-chip.danger {
+  background: rgba(201, 76, 78, 0.1);
+  color: var(--danger);
+}
+.csv-import-detail {
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+.csv-import-warning {
+  margin-top: 6px;
+  color: var(--danger);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+}
+.csv-import-preview {
+  display: grid;
+  gap: 6px;
+  max-height: 210px;
+  margin-top: 10px;
+  overflow-y: auto;
+}
+.csv-preview-row {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 253, 251, 0.72);
+}
+.csv-preview-top,
+.csv-preview-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.csv-preview-top {
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+.csv-preview-type,
+.csv-preview-amount { flex-shrink: 0; }
+.csv-preview-amount {
+  font-variant-numeric: tabular-nums;
+}
+.csv-preview-amount.income { color: var(--success); }
+.csv-preview-sub {
+  margin-top: 3px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+}
+.csv-preview-sub > span:first-child { flex-shrink: 0; }
+.csv-preview-remark {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.csv-preview-empty {
+  padding: 10px 0;
+  color: var(--text-2);
+  font-size: var(--fs-12);
+}
+@media (max-width: 360px) {
+  .csv-import-recognized { grid-template-columns: 1fr; }
+  .csv-map-row {
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 7px;
+  }
+  .csv-type-value-row { grid-template-columns: minmax(0, 1fr) 88px 42px; }
+}
+
 /* ===== 分类管理：记账 / 顺手记 两组 ===== */
 .cat-group {
   margin-bottom: 18px;
