@@ -722,7 +722,7 @@ function releaseDetailType() {
  */
 // 构建版本：和 index.html 里的 ?v= 保持一致，显示在「我的 → 关于」里。
 // 用途：手机上"改了但看着没变"十有八九是缓存，这个数字能一眼确认拿到的是哪一版。
-const BUILD_VERSION = 'v159';
+const BUILD_VERSION = 'v160';
 
 const cardBox = $('#decision-card');
 let pageScrollBeforeCard = 0; // 开弹层前的页面滚动位置
@@ -1716,7 +1716,10 @@ async function submitExpenseCard() {
   if (cardSaving) return;
   const amount = parseFloat($('#exp-amount').value);
   const remark = $('#exp-remark').value.trim();
-  if (isNaN(amount) || amount < 0) { alert('金额好像不对，检查一下'); return; }
+  if (isNaN(amount) || amount < 0) {
+    showToast('金额好像不对，检查一下', 'warning');
+    return;
+  }
   const cat = topCatsOfType('expense').find((c) => c.name === state.selectedCat);
   const kind = cat && cat.kind === 'income' ? 'income' : 'expense';
   cardSaving = true;
@@ -1737,12 +1740,20 @@ async function submitNoteCard() {
   if (isPasswordCategory(cat)) {
     const name = $('#password-name').value.trim();
     const password = $('#password-value').value;
-    if (!name) { alert('请输入密码名称'); return; }
-    if (!password) { alert('请输入实际密码'); return; }
+    if (!name) { showToast('请输入密码名称', 'warning'); return; }
+    if (!password) { showToast('请输入实际密码', 'warning'); return; }
     cardSaving = true;
     try {
       const existing = await findPasswordByName(name, state.selectedCat);
-      if (existing && !confirm(`已经有「${name}」这条密码，是否用这次输入覆盖原记录？`)) return;
+      if (existing) {
+        const yes = await appConfirm({
+          title: '覆盖已有密码？',
+          message: `已经有「${name}」这条密码，是否用这次输入覆盖原记录？`,
+          confirmText: '覆盖',
+          danger: true,
+        });
+        if (!yes) return;
+      }
       playDoneFeedback($('#note-save'));
       await savePasswordEntry(name, password, state.selectedCat, state.selectedSubcat, existing);
     } finally {
@@ -1762,11 +1773,11 @@ async function submitNoteCard() {
   // 「提醒」不强制写字：只选个时间也行（用户明确提的）。
   // 清单没有说明框，因此至少要有一个清单项目。
   if (state.noteChecklist && !(items && items.length)) {
-    alert('清单里先加一项再保存');
+    showToast('清单里先加一项再保存', 'warning');
     return;
   }
   if (!state.noteChecklist && !text && !(catName === REMIND_CAT_NAME && remindAt)) {
-    alert('写点什么，或者选个提醒时间');
+    showToast('写点什么，或者选个提醒时间', 'warning');
     return;
   }
   cardSaving = true;
@@ -1829,7 +1840,7 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, new
         createdSubcategory = null;
         await renderCategories();
       }
-      alert('这条记录已经保存，但子分类没有建立成功，可以稍后在「我的」里添加。');
+      showToast('这条记录已经保存，但子分类没有建立成功，可以稍后在「我的」里添加。', 'warning', { duration: 5500 });
     }
     if (createdSubcategory) await renderCategories();
   }
@@ -2236,24 +2247,44 @@ async function saveTagOrder(box) {
 let undoTimer = null;
 let pendingUndo = null;
 
-// opts.noUndo = 这次只是个提示，没有可撤销的东西，把「撤销」按钮藏起来
-function showActionToast(text, actionLabel, action, {
+const TOAST_ICONS = {
+  info: 'i',
+  success: '✓',
+  warning: '!',
+  error: '×',
+};
+
+function showToast(text, type = 'info', {
+  actionLabel = '',
+  action = null,
   duration = 3000,
   hideAction = false,
 } = {}) {
+  const toast = $('#undo-toast');
   $('#undo-text').textContent = text;
+  $('#undo-icon').textContent = TOAST_ICONS[type] || TOAST_ICONS.info;
   pendingUndo = action;
   const btn = $('#undo-btn');
   btn.textContent = actionLabel || '撤销';
   btn.classList.toggle('hidden', hideAction || !action);
-  $('#undo-toast').classList.remove('hidden');
+  toast.className = `undo-toast toast-${TOAST_ICONS[type] ? type : 'info'}`;
   clearTimeout(undoTimer);
   undoTimer = setTimeout(hideUndo, duration);
 }
 
+function showActionToast(text, actionLabel, action, opts) {
+  showToast(text, (opts && opts.type) || 'info', {
+    ...(opts || {}),
+    actionLabel,
+    action,
+  });
+}
+
 function showUndo(text, undoAction, opts) {
-  showActionToast(text, '撤销', undoAction, {
-    duration: 3000,
+  showToast(text, 'success', {
+    actionLabel: '撤销',
+    action: undoAction,
+    duration: (opts && opts.duration) || 3000,
     hideAction: !undoAction || !!(opts && opts.noUndo),
   });
 }
@@ -2273,7 +2304,62 @@ $('#undo-btn').addEventListener('click', async () => {
     await action();
   } catch (e) {
     console.error('撤销失败', e);
-    alert('撤销失败，请重试');
+    showToast('撤销失败，请重试', 'error', { duration: 4500 });
+  }
+});
+
+let appDialogResolve = null;
+let appDialogReturnFocus = null;
+
+function finishAppDialog(result) {
+  const modal = $('#app-dialog');
+  if (modal) modal.classList.add('hidden');
+  const resolve = appDialogResolve;
+  const returnFocus = appDialogReturnFocus;
+  appDialogResolve = null;
+  appDialogReturnFocus = null;
+  if (resolve) resolve(!!result);
+  if (returnFocus && document.contains(returnFocus) && typeof returnFocus.focus === 'function') {
+    returnFocus.focus({ preventScroll: true });
+  }
+}
+
+function appConfirm({
+  title = '请确认',
+  message = '',
+  confirmText = '确定',
+  cancelText = '取消',
+  danger = false,
+} = {}) {
+  if (appDialogResolve) finishAppDialog(false);
+  return new Promise((resolve) => {
+    appDialogResolve = resolve;
+    appDialogReturnFocus = document.activeElement;
+    const modal = $('#app-dialog');
+    const box = modal.querySelector('.app-dialog-box');
+    const confirm = $('#app-dialog-confirm');
+    $('#app-dialog-title').textContent = title;
+    $('#app-dialog-message').textContent = message;
+    $('#app-dialog-cancel').textContent = cancelText;
+    $('#app-dialog-icon').textContent = danger ? '!' : '?';
+    confirm.textContent = confirmText;
+    confirm.classList.toggle('danger', !!danger);
+    confirm.classList.toggle('ok', !danger);
+    box.classList.toggle('danger', !!danger);
+    modal.classList.remove('hidden');
+    if (!isTouchDevice()) confirm.focus({ preventScroll: true });
+  });
+}
+
+$('#app-dialog-cancel').addEventListener('click', () => finishAppDialog(false));
+$('#app-dialog-confirm').addEventListener('click', () => finishAppDialog(true));
+$('#app-dialog').addEventListener('click', (e) => {
+  if (e.target === $('#app-dialog')) finishAppDialog(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && appDialogResolve) {
+    e.preventDefault();
+    finishAppDialog(false);
   }
 });
 
@@ -2963,7 +3049,7 @@ $('#page-detail').addEventListener('click', async (e) => {
   if (copy) {
     const value = Core.noteCopyText(entry.data);
     if (!value) {
-      alert('这条记录没有可复制的内容');
+      showToast('这条记录没有可复制的内容', 'info');
       return;
     }
     if (await copyTextValue(value, '内容已复制')) flashInlineCopy(copy);
@@ -3031,7 +3117,15 @@ function findEntry(row) {
 
 // 删除一条记账（ask=false 用于左滑删除，靠撤销兜底）
 async function deleteRecord(record, ask = true) {
-  if (ask && !confirm(`确定删除这条记账吗？\n${record.remark || '(无备注)'} ¥${fmtAmount(record.amount)}`)) return;
+  if (ask) {
+    const yes = await appConfirm({
+      title: '删除这条记账？',
+      message: `${record.remark || '（无备注）'}\n¥${fmtAmount(record.amount)}\n\n删除后 3 秒内可以撤销。`,
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!yes) return;
+  }
   // 以数据库里的当前内容为准，别拿列表缓存（缓存可能是旧的，撤销会还原成旧版本）
   const fresh = (await dbGetAll('records')).find((r) => r.id === record.id) || record;
   hideUndo();
@@ -3129,8 +3223,8 @@ async function handleSaveRecord() {
   const amount = parseFloat($('#edit-amount').value);
   const remark = $('#edit-remark').value.trim();
 
-  if (isNaN(amount) || amount < 0) { alert('金额好像不对，检查一下'); return; }
-  if (!category) { alert('选一个分类吧'); return; }
+  if (isNaN(amount) || amount < 0) { showToast('金额好像不对，检查一下', 'warning'); return; }
+  if (!category) { showToast('选一个分类吧', 'warning'); return; }
 
   const old = (await dbGetAll(store)).find((r) => r.id === id);
   if (!old) { closeRecordModal(); return; }
@@ -3304,7 +3398,7 @@ async function copyTextValue(value, successMessage = '已复制') {
     showUndo(successMessage, null, { noUndo: true });
     return true;
   } catch (e) {
-    alert('复制失败，请长按内容手动复制');
+    showToast('复制失败，请长按内容手动复制', 'error', { duration: 4500 });
     return false;
   }
 }
@@ -3355,7 +3449,15 @@ function flashInlineCopy(button) {
 /* ---------- 顺手记编辑（改文字 / 分类 / 备注） ---------- */
 // 删除一条顺手记（ask=false 用于左滑删除）
 async function deleteNote(note, ask = true) {
-  if (ask && !confirm(`确定删除这条顺手记吗？\n${noteTitle(note)}`)) return;
+  if (ask) {
+    const yes = await appConfirm({
+      title: '删除这条顺手记？',
+      message: `${noteTitle(note)}\n\n删除后 3 秒内可以撤销。`,
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!yes) return;
+  }
   const fresh = (await dbGetAll('notes')).find((n) => n.id === note.id) || note;
   hideUndo();
   await dbDelete('notes', fresh.id);
@@ -3426,8 +3528,8 @@ function closePasswordModal() {
 async function handleSavePassword() {
   const name = $('#password-edit-name').value.trim();
   const password = $('#password-edit-value').value;
-  if (!name) { alert('请输入密码名称'); return; }
-  if (!password) { alert('请输入实际密码'); return; }
+  if (!name) { showToast('请输入密码名称', 'warning'); return; }
+  if (!password) { showToast('请输入实际密码', 'warning'); return; }
   const rows = await dbGetAll('notes');
   const old = rows.find((n) => n.id === state.editingPasswordId);
   if (!old) { closePasswordModal(); return; }
@@ -3435,7 +3537,7 @@ async function handleSavePassword() {
     && (n.category || '') === (old.category || '')
     && normalizedPasswordName(n.text) === normalizedPasswordName(name));
   if (duplicate) {
-    alert(`已经有同名密码「${name}」，请直接编辑那一条，避免重复。`);
+    showToast(`已经有同名密码「${name}」，请直接编辑那一条，避免重复。`, 'warning', { duration: 4500 });
     return;
   }
   const next = { ...old, text: name, password, date: editedDateForSave(old.date) };
@@ -3552,11 +3654,11 @@ async function handleSaveNote() {
     ? (state.ckDraft || []).map((it) => ({ text: String(it.text || '').trim(), done: !!it.done })).filter((it) => it.text)
     : null;
   if (isChecklist && !(items && items.length)) {
-    alert('清单里先加一项再保存');
+    showToast('清单里先加一项再保存', 'warning');
     return;
   }
   if (!isChecklist && !title && !text) {
-    alert('写点什么再保存');
+    showToast('写点什么再保存', 'warning');
     return;
   }
 
@@ -3820,7 +3922,13 @@ async function removeCategoryWithEntries(cat) {
       ? '已有的顺手记不会删除，会移到「其他」分类。'
       : '已有的账目不会删除，会移到「其他」分类。';
   }
-  if (!confirm(`确定删除分类「${cat.name}」吗？\n${tip}`)) return;
+  const yes = await appConfirm({
+    title: `删除分类「${cat.name}」？`,
+    message: `${tip}\n\n删除后 3 秒内可以撤销。`,
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!yes) return;
 
   hideUndo();
   const moved = []; // 供撤销还原
@@ -4045,10 +4153,10 @@ async function handleSaveCategory() {
   const name = $('#cat-name-input').value.trim();
   const icon = $('#cat-icon-input').value.trim();
 
-  if (!name) { alert('请输入分类名称'); return; }
-  if (!isSub && !icon) { alert('选一个图标吧'); return; }
-  if (name === UNKNOWN_CAT.name) { alert('「待分类」是系统保留名称，换一个吧'); return; }
-  if (isSub && name === state.editingCatParent) { alert('二级分类名不能和父分类一样'); return; }
+  if (!name) { showToast('请输入分类名称', 'warning'); return; }
+  if (!isSub && !icon) { showToast('选一个图标吧', 'warning'); return; }
+  if (name === UNKNOWN_CAT.name) { showToast('「待分类」是系统保留名称，换一个吧', 'warning'); return; }
+  if (isSub && name === state.editingCatParent) { showToast('二级分类名不能和父分类一样', 'warning'); return; }
 
   if (state.editingCatId) {
     // 编辑：关键词不展示也不修改，原样保留；改了名字就把已有条目一起改
@@ -4058,7 +4166,7 @@ async function handleSaveCategory() {
     const parent = cat.parent || '';
     const scope = parent ? subcatsOf(parent, type) : topCatsOfType(type);
     if (cat.name !== name && scope.some((c) => c.id !== cat.id && c.name === name)) {
-      alert('这个分类名已经有了');
+      showToast('这个分类名已经有了', 'warning');
       return;
     }
     const before = { ...cat, keywords: [...(cat.keywords || [])] };
@@ -4117,7 +4225,7 @@ async function handleSaveCategory() {
   const parent = state.editingCatParent || '';
   const kind = type === 'note' ? undefined : (state.editingCatKind || 'expense');
   const scope = parent ? subcatsOf(parent, type) : topCatsOfType(type);
-  if (scope.some((c) => c.name === name)) { alert('这个分类名已经有了'); return; }
+  if (scope.some((c) => c.name === name)) { showToast('这个分类名已经有了', 'warning'); return; }
 
   const parentCat = parent
     ? CATEGORIES.find((c) => !c.parent && c.name === parent && (c.type || 'expense') === type)
@@ -6116,12 +6224,12 @@ async function importBackup(file) {
   try {
     payload = JSON.parse(await file.text());
   } catch (err) {
-    alert('这个文件不是合法的 JSON，没法导入');
+    showToast('这个文件不是合法的 JSON，没法导入', 'error', { duration: 5000 });
     return;
   }
   const data = payload && payload.data;
   if (!data || !Array.isArray(data.records) || !Array.isArray(data.categories)) {
-    alert('这个文件不像是小可秒记的备份（缺少 records / categories）');
+    showToast('这个文件不像是小可秒记的备份（缺少 records / categories）', 'error', { duration: 5500 });
     return;
   }
 
@@ -6129,10 +6237,14 @@ async function importBackup(file) {
   // 老备份里可能还带 pending（旧版的「待分类」），导入后会并进记账，所以计在一起
   const fileBills = n(data.records) + n(data.pending);
   const nowBills = (await dbGetAll('records')).length + (await dbGetAll('pending')).length;
-  const yes = confirm('导入会用备份里的数据**覆盖现在所有内容**：\n\n'
-    + `文件里：记账 ${fileBills} 条、顺手记 ${n(data.notes)} 条、分类 ${n(data.categories)} 个\n`
-    + `现在有：记账 ${nowBills} 条、顺手记 ${(await dbGetAll('notes')).length} 条\n\n`
-    + '确定继续吗？（导入后 3 秒内可以点撤销退回）');
+  const yes = await appConfirm({
+    title: '导入并覆盖当前数据？',
+    message: `文件里：记账 ${fileBills} 条、顺手记 ${n(data.notes)} 条、分类 ${n(data.categories)} 个\n`
+      + `现在有：记账 ${nowBills} 条、顺手记 ${(await dbGetAll('notes')).length} 条\n\n`
+      + '导入会覆盖当前所有内容；完成后 3 秒内可以撤销。',
+    confirmText: '导入',
+    danger: true,
+  });
   if (!yes) return;
 
   // 覆盖前先留一份现在的数据，导入出问题能退回去
@@ -6340,7 +6452,6 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     document.documentElement.classList.add('boot-error');
     showFatal('初始化失败 —— 请把这段发给我：\n' + errDetail(err)
       + '\n（数据不一定丢，同目录下的 diag.html 能看到原始数据还在不在）');
-    alert('本地存储初始化失败，请用 Live Server 或部署到 https 后再试');
   }
 })();
 
