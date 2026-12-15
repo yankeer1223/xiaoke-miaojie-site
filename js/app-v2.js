@@ -6985,9 +6985,9 @@ function csvColumnLabel(index) {
 function csvTypeRuleLabel(mapping) {
   if (!mapping) return '未选择';
   if (mapping.typeMode === 'column') return csvColumnLabel(mapping.type);
-  if (mapping.typeMode === 'sign') return '按金额正负';
-  if (mapping.typeMode === 'income') return '全部按收入';
-  return '全部按支出';
+  if (mapping.typeMode === 'sign') return '按金额正负判断';
+  if (mapping.typeMode === 'income') return '全部算作收入';
+  return '全部算作支出';
 }
 
 function fmtCsvDateTime(ts, time) {
@@ -7012,10 +7012,10 @@ function populateCsvMappingControls() {
   const m = csvImportState.mapping;
   const columns = header.map((name, i) => ({
     value: String(i),
-    label: `第 ${i + 1} 列${name ? `：${name}` : ''}`,
+    label: `第 ${i + 1} 列${name ? ` · ${name}` : ''}`,
   }));
   fillCsvSelect($('#csv-map-date'), [
-    { value: '', label: '请选择日期 / 时间列' },
+    { value: '', label: '请选择日期列' },
     ...columns,
   ], m.date == null || m.date < 0 ? '' : m.date);
   fillCsvSelect($('#csv-map-amount'), [
@@ -7026,12 +7026,15 @@ function populateCsvMappingControls() {
     ? `col:${m.type}` : `__${m.typeMode || 'expense'}__`;
   fillCsvSelect($('#csv-map-type'), [
     { value: '__sign__', label: '按金额正负判断（负=支出，正=收入）' },
-    { value: '__expense__', label: '全部按支出' },
-    { value: '__income__', label: '全部按收入' },
-    ...columns.map((c) => ({ value: `col:${c.value}`, label: `按列判断：${c.label}` })),
+    { value: '__expense__', label: '全部算作支出' },
+    { value: '__income__', label: '全部算作收入' },
+    ...header.map((name, i) => ({
+      value: `col:${i}`,
+      label: `根据「${name || `第 ${i + 1} 列`}」列判断`,
+    })),
   ], typeValue);
   fillCsvSelect($('#csv-map-category'), [
-    { value: '', label: '不导入分类（归入兜底分类）' },
+    { value: '', label: '不导入分类（统一归入“其他”）' },
     ...columns,
   ], m.category == null || m.category < 0 ? '' : m.category);
   fillCsvSelect($('#csv-map-remark'), [
@@ -7061,40 +7064,58 @@ function renderCsvImportModal() {
   $('#csv-import-file-meta').textContent =
     `${csvImportState.fileName} · ${plan.totalRows} 行数据`;
 
-  const pairs = [
-    ['时间', csvColumnLabel(mapping.date)],
-    ['金额', csvColumnLabel(mapping.amount)],
-    ['收支', csvTypeRuleLabel(mapping)],
-    ['分类', mapping.category >= 0 ? csvColumnLabel(mapping.category) : '不导入'],
-    ['备注', mapping.remark >= 0 ? csvColumnLabel(mapping.remark) : '不导入'],
+  const firstRow = (parsed.rows || []).find((row) => (row || [])
+    .some((cell) => String(cell).trim() !== '')) || [];
+  const sampleAt = (col) => {
+    if (col == null || col < 0) return '—';
+    const value = String(firstRow[col] == null ? '' : firstRow[col]).replace(/\s+/g, ' ').trim();
+    return value || '（空）';
+  };
+  const typeSample = mapping.typeMode === 'column'
+    ? sampleAt(mapping.type)
+    : (mapping.typeMode === 'sign' ? '负数支出，正数收入'
+      : (mapping.typeMode === 'income' ? '全部收入' : '全部支出'));
+  const mappingRows = [
+    ['日期 / 时间', csvColumnLabel(mapping.date), sampleAt(mapping.date)],
+    ['金额', csvColumnLabel(mapping.amount), sampleAt(mapping.amount)],
+    ['收支', csvTypeRuleLabel(mapping), typeSample],
+    ['分类', mapping.category >= 0 ? csvColumnLabel(mapping.category) : '不导入', mapping.category >= 0 ? sampleAt(mapping.category) : '—'],
+    ['备注', mapping.remark >= 0 ? csvColumnLabel(mapping.remark) : '不导入', mapping.remark >= 0 ? sampleAt(mapping.remark) : '—'],
   ];
-  $('#csv-import-recognized').innerHTML = pairs.map(([label, value]) => `
-    <div class="csv-map-pair"><b>${label}</b><i>←</i><span>${escapeHtml(value)}</span></div>`).join('');
+  $('#csv-import-recognized').innerHTML = `
+    <table class="csv-map-table">
+      <thead><tr><th>小可秒记字段</th><th>来自 CSV 列</th><th>示例</th></tr></thead>
+      <tbody>${mappingRows.map(([target, source, sample]) => `
+        <tr><td>${escapeHtml(target)}</td><td>${escapeHtml(source)}</td><td>${escapeHtml(sample)}</td></tr>`).join('')}
+      </tbody>
+    </table>`;
 
   const showMapping = !!csvImportState.showMapping;
   const toggle = $('#csv-mapping-toggle');
-  toggle.textContent = showMapping ? '收起字段设置' : '调整字段';
+  toggle.textContent = showMapping ? '收起字段设置' : '修改字段对应';
   toggle.setAttribute('aria-expanded', showMapping ? 'true' : 'false');
   $('#csv-mapping-panel').classList.toggle('hidden', !showMapping);
 
   const typeBox = $('#csv-type-values');
-  if (mapping.typeMode === 'column' && plan.typeValues && plan.typeValues.length) {
+  const pendingTypeValues = (plan.typeValues || []).filter((item) => !item.auto || !item.assignment);
+  if (mapping.typeMode === 'column' && pendingTypeValues.length) {
     typeBox.classList.remove('hidden');
-    typeBox.innerHTML = '<div class="csv-type-values-title">确认收支值</div>'
-      + plan.typeValues.map((item) => {
+    typeBox.innerHTML = `
+      <div class="csv-type-values-title">这些收支文字需要指定</div>
+      <div class="csv-type-values-hint">CSV 里有系统不认识的收支写法，请选择它们应该算支出、收入，还是不导入：</div>`
+      + pendingTypeValues.map((item) => {
         const opts = [
           ['', '请选择'],
-          ['expense', '支出'],
-          ['income', '收入'],
-          ['ignore', '忽略'],
+          ['expense', '算作支出'],
+          ['income', '算作收入'],
+          ['ignore', '不导入这些行'],
         ].map(([value, label]) => (
           `<option value="${value}"${item.assignment === value ? ' selected' : ''}>${label}</option>`
         )).join('');
         return `
           <div class="csv-type-value-row">
-            <span class="csv-type-value-name">${escapeHtml(item.value)}</span>
+            <span class="csv-type-value-name">「${escapeHtml(item.value)}」<small>${item.count} 条</small></span>
             <select data-csv-type-value="${escapeHtml(item.value)}">${opts}</select>
-            <span class="csv-type-value-count">${item.count} 条</span>
           </div>`;
       }).join('');
   } else {
@@ -7120,7 +7141,7 @@ function renderCsvImportModal() {
   }
   const warnings = [...(plan.errors || [])];
   if (plan.unknownTypeValues && plan.unknownTypeValues.length) {
-    warnings.push(`有 ${plan.unknownTypeValues.length} 个收支值需要确认`);
+    warnings.push(`还有 ${plan.unknownTypeValues.length} 种收支文字没有指定，请在上方完成选择`);
   }
   if (!plan.errors.length && !plan.unknownTypeValues.length && !plan.validCount) {
     warnings.push('没有解析到有效记录，请检查字段映射和日期格式');
@@ -7138,6 +7159,9 @@ function renderCsvImportModal() {
     ${warnings.length ? `<div class="csv-import-warning">${warnings.map(escapeHtml).join('<br>')}</div>` : ''}`;
 
   const preview = plan.records.slice(0, 3);
+  $('#csv-preview-limit').textContent = preview.length
+    ? `共 ${plan.validCount} 条 · 展示前 ${preview.length} 条`
+    : '';
   $('#csv-import-preview').innerHTML = preview.length
     ? preview.map((r) => {
       const isIncome = r.kind === 'income';
@@ -7496,13 +7520,12 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     $('#import-file').addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       e.target.value = ''; // 同一个文件连选两次也要能触发
-      if (file) await importBackup(file);
-    });
-    $('#csv-import-btn').addEventListener('click', () => $('#csv-import-file').click());
-    $('#csv-import-file').addEventListener('change', async (e) => {
-      const file = e.target.files && e.target.files[0];
-      e.target.value = '';
-      if (file) await startCsvImport(file);
+      if (!file) return;
+      const name = String(file.name || '').toLowerCase();
+      const mime = String(file.type || '').toLowerCase();
+      if (name.endsWith('.json') || mime === 'application/json') await importBackup(file);
+      else if (name.endsWith('.csv') || mime.includes('csv')) await startCsvImport(file);
+      else showToast('请选择备份 .json 或其他 App 的 .csv 文件', 'warning', { duration: 4500 });
     });
     $('#csv-mapping-toggle').addEventListener('click', () => {
       if (!csvImportState) return;
