@@ -2836,19 +2836,22 @@ body.kb-open {
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
-.stat-budget-inline { margin-top: 12px; }
+.stat-budget-inline {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(226, 202, 194, 0.72);
+}
 .stat-budget-inline.hidden { display: none; }
 .stat-budget-setup {
   width: 100%;
-  min-height: 48px;
+  min-height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 12px;
-  border: 1px dashed rgba(166, 61, 94, 0.24);
-  border-radius: var(--r-md);
-  background: var(--sink-soft);
+  padding: 0;
+  border: none;
+  background: none;
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -2871,16 +2874,11 @@ body.kb-open {
   font-size: var(--fs-12);
   font-weight: 500;
 }
-.stat-budget-strip {
-  overflow: hidden;
-  border-radius: var(--r-md);
-  background: var(--sink-soft);
-}
 .stat-budget-toggle {
   display: block;
   width: 100%;
   min-height: 54px;
-  padding: 10px 12px;
+  padding: 0;
   border: none;
   background: none;
   color: var(--text);
@@ -2914,13 +2912,15 @@ body.kb-open {
   font-variant-numeric: tabular-nums;
 }
 .budget-chev {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
   color: var(--text-2);
   font-size: 18px;
   line-height: 1;
-  transition: transform 0.16s ease;
 }
-.stat-budget-toggle.open .budget-chev { transform: rotate(90deg); }
 .stat-budget-toggle .budget-progress-track { margin-top: 7px; }
 .stat-budget-strip-meta {
   margin-top: 6px;
@@ -2940,7 +2940,7 @@ body.kb-open {
 .stat-budget-toggle.level-over .stat-budget-strip-meta strong { color: var(--danger); }
 .stat-budget-toggle.level-over .budget-progress-track i { background: var(--danger); }
 .stat-budget-details {
-  padding: 0 12px 12px;
+  padding: 12px 0 0;
   border-top: 1px solid var(--line);
 }
 .stat-budget-details.hidden { display: none; }
@@ -2949,12 +2949,12 @@ body.kb-open {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 10px 0 8px;
+  margin: 0 0 8px;
   font-size: var(--fs-12);
   font-weight: 600;
 }
 .stat-budget-no-cats {
-  padding: 4px 0 2px;
+  padding: 2px 0 0;
   color: var(--text-2);
   font-size: var(--fs-12);
   line-height: 1.5;
@@ -3060,11 +3060,6 @@ body.kb-open {
 }
 .stat-item-value.income { color: var(--success); }
 .stat-item-value.balance { color: var(--brand); }
-.stat-sub {
-  margin-top: 12px;
-  font-size: var(--fs-12);
-  color: var(--text-2);
-}
 
 .stat-section {
   margin-top: 20px;

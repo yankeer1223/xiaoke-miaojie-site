@@ -5338,7 +5338,6 @@ function ensureStatsPanes() {
           </div>
         </div>
         <div class="stat-budget-inline hidden"></div>
-        <div class="stat-sub stat-note-count">顺手记 0 条</div>
       </div>
       <div class="stat-section stat-cats-section">
         <div class="stat-section-head">
@@ -5432,7 +5431,7 @@ function moveStatsCarousel(dx, dragState) {
   setSwitchIndicator(document.querySelector('.stats-range-bar .sort-switch'), idx - move / step, false);
 }
 
-function renderStatsPane(range, records, notes, budget) {
+function renderStatsPane(range, records, budget) {
   const pane = statsPaneFor(range);
   if (!pane) return;
   const customRange = range === 'day'
@@ -5450,10 +5449,6 @@ function renderStatsPane(range, records, notes, budget) {
   pane.querySelector('.stat-income').textContent = `¥${fmtAmount(s.incomeTotal)}`;
   pane.querySelector('.stat-balance').textContent =
     `${s.balance < 0 ? '-' : ''}¥${fmtAmount(Math.abs(s.balance))}`;
-  const noteCount = notes.filter((n) => inRange(n.date, range, customRange)).length;
-  pane.querySelector('.stat-note-count').textContent = range === 'day' && !singleDay
-    ? `${fmtRangeShort(state.statsDay, state.statsEndDay)} · 顺手记 ${noteCount} 条`
-    : `顺手记 ${noteCount} 条`;
   renderStatBudget(pane, range, records, budget);
 
   const isIncome = state.statsCatType === 'income';
@@ -5476,13 +5471,13 @@ function renderStatsPane(range, records, notes, budget) {
 async function renderStats() {
   if (state.statsRange === 'day' && !state.statsDay) state.statsRange = 'today';
   if (state.statsRange === 'day' && !state.statsEndDay) state.statsEndDay = state.statsDay;
-  const [records, notes, budgets] = await Promise.all([
-    dbGetAll('records'), dbGetAll('notes'), dbGetAll('budgets'),
+  const [records, budgets] = await Promise.all([
+    dbGetAll('records'), dbGetAll('budgets'),
   ]);
   const budget = normalizeBudget(budgets.find((row) => row && row.id === MONTHLY_BUDGET_ID));
   ensureStatsPanes();
-  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, notes, budget));
-  if (state.statsRange === 'day') renderStatsPane('day', records, notes, budget);
+  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, budget));
+  if (state.statsRange === 'day') renderStatsPane('day', records, budget);
   const activePane = statsPaneFor(state.statsRange);
   const activeHasCats = activePane && !activePane.querySelector('.stat-cats').classList.contains('hidden');
   const pageIp = $('#stats-page-ip');
@@ -5547,12 +5542,18 @@ function renderStatBudget(pane, range, records, budget) {
     : null;
   const hasBudget = !!(progress && (progress.total || progress.categories.length));
   box.classList.remove('hidden');
+  const budgetLabel = (win) => {
+    if (range === 'today' || range === 'week') return '';
+    if (range === 'thisMonth') return '本月支出预算';
+    if (range === 'lastMonth') return '上月支出预算';
+    return `${win.month}月支出预算（整月）`;
+  };
   if (!hasBudget) {
     const win = Core.monthWindow(monthTs);
     box.innerHTML = `
       <button type="button" class="stat-budget-setup" data-open-budget>
         <span class="stat-budget-setup-copy">
-          <b>${win.month}月预算</b>
+          <b>${budgetLabel(win)}</b>
           <small>还没有设置，点这里添加</small>
         </span>
         <span class="stat-budget-setup-action">去设置 ›</span>
@@ -5562,14 +5563,12 @@ function renderStatBudget(pane, range, records, budget) {
   const win = progress.window;
   const hasTotal = !!progress.total;
   let metric = progress.total;
-  let label = `${win.month}月预算${range === 'day' ? '（整月）' : ''}`;
-  let metaPrefix = '已花';
+  let label = budgetLabel(win);
   if (!hasTotal) {
     const sumSpent = progress.categories.reduce((sum, m) => sum + m.spent, 0);
     const sumBudget = progress.categories.reduce((sum, m) => sum + m.budget, 0);
     metric = Core.budgetMetric(sumSpent, sumBudget);
-    label = `分类预算（${progress.categories.length}项）`;
-    metaPrefix = '预算内已花';
+    label = `分类支出预算（${progress.categories.length}项）`;
   }
   const open = !!state.statsBudgetOpen[range];
   const categoriesHtml = renderStatBudgetCategories(progress);
@@ -5581,11 +5580,11 @@ function renderStatBudget(pane, range, records, budget) {
         data-budget-toggle aria-expanded="${open}" aria-controls="stat-budget-details-${range}">
         <span class="stat-budget-strip-head">
           <span class="stat-budget-strip-label">${label}</span>
-          <span class="stat-budget-strip-value"><b>${metric.percent}%</b><span class="budget-chev" aria-hidden="true">›</span></span>
+          <span class="stat-budget-strip-value"><b>${metric.percent}%</b><span class="budget-chev" aria-hidden="true">${open ? '⌄' : '›'}</span></span>
         </span>
         <span class="budget-progress-track"><i style="width:${budgetBarWidth(metric)}%"></i></span>
         <span class="stat-budget-strip-meta">
-          <span>${metaPrefix} ¥${fmtAmount(metric.spent)} / ¥${fmtAmount(metric.budget)}</span>
+          <span>已花 ¥${fmtAmount(metric.spent)} / 预算 ¥${fmtAmount(metric.budget)}</span>
           <strong>${budgetStatusText(metric)}</strong>
         </span>
       </button>
@@ -5614,6 +5613,8 @@ $('#page-stats').addEventListener('click', (e) => {
     state.statsBudgetOpen[range] = open;
     budgetToggle.classList.toggle('open', open);
     budgetToggle.setAttribute('aria-expanded', String(open));
+    const chev = budgetToggle.querySelector('.budget-chev');
+    if (chev) chev.textContent = open ? '⌄' : '›';
     const details = pane.querySelector('.stat-budget-details');
     if (details) details.classList.toggle('hidden', !open);
     syncStatsCarouselLayout(true);
