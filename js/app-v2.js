@@ -3916,12 +3916,18 @@ function syncCategoryGroupCollapsed() {
   });
 }
 
-async function renderCategories() {
+async function renderCategories(entries) {
   await loadCategories();
+  let bills = entries && entries.bills;
+  let notes = entries && entries.notes;
+  if (!Array.isArray(bills) || !Array.isArray(notes)) {
+    [bills, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+  }
+  const recordCounts = Core.categoryRecordCounts(bills, notes);
   // 记账那套拆成支出 / 收入两组，顺手记单独一组
-  renderCategoryGroup('expense', '#cat-list-expense', '#cat-empty-expense');
-  renderCategoryGroup('income', '#cat-list-income', '#cat-empty-income');
-  renderCategoryGroup('note', '#cat-list-note', '#cat-empty-note');
+  renderCategoryGroup('expense', '#cat-list-expense', '#cat-empty-expense', recordCounts);
+  renderCategoryGroup('income', '#cat-list-income', '#cat-empty-income', recordCounts);
+  renderCategoryGroup('note', '#cat-list-note', '#cat-empty-note', recordCounts);
   // 每组各有多少个，直接写在标题后面，不用数
   $('#cat-count-expense').textContent = `${topCatsOfKind('expense').length} 个`;
   $('#cat-count-income').textContent = `${topCatsOfKind('income').length} 个`;
@@ -3932,7 +3938,7 @@ async function renderCategories() {
 
 // 渲染一组分类：顶级分类 + 缩进的二级分类（关键词是底层识别能力，不展示）
 // group 传 'note' = 顺手记那套；传 'expense' / 'income' = 记账那套里的收支
-function renderCategoryGroup(group, listSel, emptySel) {
+function renderCategoryGroup(group, listSel, emptySel, recordCounts) {
   const all = group === 'note' ? catsOfType('note') : catsOfKind(group);
   const parents = all.filter((c) => !c.parent).sort((a, b) => (a.order || 0) - (b.order || 0));
   const box = $(listSel);
@@ -3943,26 +3949,36 @@ function renderCategoryGroup(group, listSel, emptySel) {
     const kids = all.filter((c) => c.parent === cat.name)
       .sort((a, b) => (a.order || 0) - (b.order || 0));
     const expanded = expandedSubcats.has(cat.name);
-    box.appendChild(categoryRow(cat, false, kids.length, expanded));
-    if (expanded) kids.forEach((kid) => box.appendChild(categoryRow(kid, true)));
+    const parentCount = recordCounts ? recordCounts.top(group, cat.name) : 0;
+    box.appendChild(categoryRow(cat, false, kids.length, expanded, parentCount));
+    if (expanded) {
+      kids.forEach((kid) => box.appendChild(categoryRow(
+        kid,
+        true,
+        0,
+        false,
+        recordCounts ? recordCounts.sub(group, cat.name, kid.name) : 0
+      )));
+    }
   });
 }
 
 // 一行分类：顶级分类带「+ 子分类」，二级分类缩进 + ↳ 标记
-function categoryRow(cat, isSub, subCount = 0, expanded = false) {
+function categoryRow(cat, isSub, subCount = 0, expanded = false, recordCount = 0) {
   const item = document.createElement('div');
   item.className = 'list-item' + (isSub ? ' sub-item' : '');
   item.dataset.id = cat.id;
-  const titleHtml = isSub
-    ? `<div class="item-title">${escapeHtml(cat.name)}</div>`
-    : `<div class="cat-title-row">
+  const titleHtml = `<div class="cat-title-row">
+      <div class="cat-name-wrap">
         <div class="item-title">${escapeHtml(cat.name)}</div>
-        ${subCount ? `<button type="button" class="subcat-toggle${expanded ? '' : ' collapsed'}"
+        <span class="cat-record-count">${recordCount} 条</span>
+      </div>
+      ${isSub || !subCount ? '' : `<button type="button" class="subcat-toggle${expanded ? '' : ' collapsed'}"
           data-id="${cat.id}" aria-expanded="${expanded}"
           aria-label="${expanded ? '收起' : '展开'}${escapeHtml(cat.name)}的子分类">
           ${SVG_CARET}<span>${subCount}</span>
-        </button>` : ''}
-      </div>`;
+        </button>`}
+    </div>`;
   item.innerHTML = `
     <div class="item-icon">${isSub ? '↳' : escapeHtml(cat.icon)}</div>
     <div class="item-main">${titleHtml}</div>
@@ -5764,6 +5780,7 @@ function renderStatCats(pane, list, type, range) {
       ratio: rest.reduce((s, c) => s + c.ratio, 0),
       isOther: true,
       members: rest.map((c) => c.name),
+      memberItems: rest,
     }]);
   }
 
@@ -5805,8 +5822,18 @@ function renderStatCats(pane, list, type, range) {
       <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
       <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
       <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
-    const children = c.isOther ? [] : statCategoryChildren(c);
-    const expandKey = statsCatExpansionKey(range, type, c.name);
+    const children = c.isOther
+      ? (c.memberItems || []).map((item) => ({
+          name: item.name,
+          amount: item.amount,
+          isOtherMember: true,
+        }))
+      : statCategoryChildren(c);
+    const expandKey = statsCatExpansionKey(
+      range,
+      type,
+      c.isOther ? '__other_group__' : c.name
+    );
     const expanded = !!state.statsExpandedCats[expandKey];
     if (children.length) {
       row.classList.add('expandable');
@@ -5832,7 +5859,7 @@ function renderStatCats(pane, list, type, range) {
         <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
       row.addEventListener('click', () => {
         jumpFromStats(range, c.name, isIncome, {
-          categoryGroup: c.isOther ? [...(c.members || [])] : [],
+          categoryGroup: [],
         });
       });
     }
@@ -5847,6 +5874,10 @@ function renderStatCats(pane, list, type, range) {
           <span class="stat-legend-name">${escapeHtml(child.name)}</span>
           <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(child.amount)}</span>`;
         subRow.addEventListener('click', () => {
+          if (child.isOtherMember) {
+            jumpFromStats(range, child.name, isIncome);
+            return;
+          }
           jumpFromStats(range, c.name, isIncome, {
             subcategory: child.isUnassigned ? NO_SUBCATEGORY_FILTER : child.name,
           });
@@ -7044,6 +7075,8 @@ function openCsvPickSheet(kind, rawValue) {
   let sub = '';
   let selected = '';
   let sections = [];
+  let pickerMode = 'list';
+  let pickerKind = '';
   if (kind === 'date') {
     title = '选择日期列';
     sub = '先选择日期所在的列；如果日期识别不准，再确认下方格式';
@@ -7104,26 +7137,31 @@ function openCsvPickSheet(kind, rawValue) {
     if (!choice) return;
     const override = csvImportState.mapping.categoryTargets
       && csvImportState.mapping.categoryTargets[choice.key];
+    pickerMode = 'grid';
+    pickerKind = choice.kind;
     title = `「${choice.sourceName}」导入后归到哪个分类？`;
-    sub = '可以保留为新建分类，也可以合并到已有的同收支分类';
-    selected = override
-      ? (override === '__new__' ? '__new__' : `existing:${override}`)
-      : (choice.isNew ? '__new__' : `existing:${choice.targetName}`);
+    sub = choice.canCreate
+      ? `点击已有分类进行合并；不合并则新建「${choice.defaultName}」`
+      : '点击已有的同收支分类进行合并';
     const existing = topCatsOfKind(choice.kind).slice()
       .sort((a, b) => (a.order || 0) - (b.order || 0));
     const options = [];
     if (choice.canCreate) {
       options.push({
         value: '__new__',
-        label: `新建「${choice.defaultName}」`,
-        sub: '作为单独的新分类保留',
+        label: '新建',
+        icon: '＋',
+        isAdd: true,
+        selected: override ? override === '__new__' : choice.isNew,
       });
     }
     existing.forEach((cat) => {
       options.push({
         value: `existing:${cat.name}`,
-        label: `「${cat.name}」`,
-        sub: '合并到已有分类',
+        label: cat.name,
+        icon: cat.icon || '📦',
+        selected: override ? override === cat.name
+          : (!choice.isNew && choice.targetName === cat.name),
       });
     });
     sections = [{ title: '', options }];
@@ -7144,6 +7182,18 @@ function openCsvPickSheet(kind, rawValue) {
   csvPickState = { kind, rawValue: rawValue || '' };
   $('#csv-pick-title').textContent = title;
   $('#csv-pick-sub').textContent = sub;
+  if (pickerMode === 'grid') {
+    const options = sections[0] ? sections[0].options : [];
+    $('#csv-pick-list').innerHTML = `<div class="csv-pick-category-grid">${options.map((option) => `
+      <button type="button" class="csv-cat-pick${option.selected ? ' selected' : ''}${pickerKind === 'income' ? ' income' : ''}${option.isAdd ? ' add' : ''}"
+        data-csv-pick-value="${escapeHtml(String(option.value))}">
+        <span class="csv-cat-pick-icon">${escapeHtml(option.icon || '📦')}</span>
+        <span class="csv-cat-pick-name">${escapeHtml(option.label)}</span>
+        ${option.selected ? '<span class="csv-cat-pick-check" aria-hidden="true">✓</span>' : ''}
+      </button>`).join('')}</div>`;
+    $('#csv-pick-sheet').classList.remove('hidden');
+    return;
+  }
   $('#csv-pick-list').innerHTML = sections.map((section) => {
     const heading = section.title
       ? `<div class="csv-pick-section">${escapeHtml(section.title)}</div>` : '';
@@ -7839,7 +7889,7 @@ async function renderMine() {
     dbGetAll('records'), dbGetAll('notes'),
   ]);
   updateMineCounts(bills.length, notes.length);
-  await renderCategories(); // 这里会先把分类读进来，再算数量
+  await renderCategories({ bills, notes }); // 这里会先把分类读进来，再算数量
   $('#mine-cat-summary').textContent =
     `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
   syncBackupSafetyUI(bills, notes);

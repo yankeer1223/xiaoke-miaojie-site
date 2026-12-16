@@ -315,6 +315,44 @@
     return (categories || []).filter((c) => (c.type || 'expense') === 'expense' && (c.kind || 'expense') === kind);
   }
 
+  // 分类管理里的记录条数：父分类包含其下所有子分类，子分类只统计自己的记录。
+  function categoryRecordCounts(records, notes) {
+    const top = {
+      expense: new Map(),
+      income: new Map(),
+      note: new Map(),
+    };
+    const sub = new Map();
+    const bump = (map, key) => {
+      if (!key) return;
+      map.set(key, (map.get(key) || 0) + 1);
+    };
+
+    (records || []).forEach((row) => {
+      const group = row && row.kind === 'income' ? 'income' : 'expense';
+      const category = String(row && row.category || '').trim();
+      const subcategory = String(row && row.subcategory || '').trim();
+      bump(top[group], category);
+      if (category && subcategory) bump(sub, `${group}\u0000${category}\u0000${subcategory}`);
+    });
+    (notes || []).forEach((row) => {
+      const category = String(row && row.category || '').trim();
+      const subcategory = String(row && row.subcategory || '').trim();
+      bump(top.note, category);
+      if (category && subcategory) bump(sub, `note\u0000${category}\u0000${subcategory}`);
+    });
+
+    return {
+      top(group, name) {
+        const map = top[group];
+        return map ? (map.get(String(name || '').trim()) || 0) : 0;
+      },
+      sub(group, parent, name) {
+        return sub.get(`${group}\u0000${String(parent || '').trim()}\u0000${String(name || '').trim()}`) || 0;
+      },
+    };
+  }
+
   /* ---------- 排序与分组 ---------- */
   // 某个分类在「分类管理」里的位置，找不到的排到最后
   function catSortIndex(name, type, categories) {
@@ -1259,6 +1297,7 @@
     dueReminders,
     catsOfType,
     catsOfKind,
+    categoryRecordCounts,
     subcategoryCandidate,
     normalizeInput,
     matchCategory,
