@@ -663,26 +663,19 @@ function dbClear(store) {
 
 function dbMoveBookAndDelete(bookId, targetId) {
   return withDb((d) => new Promise((resolve, reject) => {
-    const t = d.transaction(['books', 'records', 'notes'], 'readwrite');
+    const t = d.transaction(['books', 'records'], 'readwrite');
     const books = t.objectStore('books');
     const records = t.objectStore('records');
-    const notes = t.objectStore('notes');
     const recordReq = records.getAll();
-    const noteReq = notes.getAll();
     let recordRows = null;
-    let noteRows = null;
     const apply = () => {
-      if (!recordRows || !noteRows) return;
+      if (!recordRows) return;
       recordRows.forEach((row) => {
         if (Core.recordBookId(row) === bookId) records.put({ ...row, bookId: targetId });
-      });
-      noteRows.forEach((row) => {
-        if (Core.recordBookId(row) === bookId) notes.put({ ...row, bookId: targetId });
       });
       books.delete(bookId);
     };
     recordReq.onsuccess = () => { recordRows = recordReq.result || []; apply(); };
-    noteReq.onsuccess = () => { noteRows = noteReq.result || []; apply(); };
     t.oncomplete = () => {
       noteBackupMutation('books');
       resolve();
@@ -692,12 +685,11 @@ function dbMoveBookAndDelete(bookId, targetId) {
   }));
 }
 
-function dbRestoreBookSnapshot(book, recordRows, noteRows) {
+function dbRestoreBookSnapshot(book, recordRows) {
   return withDb((d) => new Promise((resolve, reject) => {
-    const t = d.transaction(['books', 'records', 'notes'], 'readwrite');
+    const t = d.transaction(['books', 'records'], 'readwrite');
     t.objectStore('books').put(book);
     (recordRows || []).forEach((row) => t.objectStore('records').put(row));
-    (noteRows || []).forEach((row) => t.objectStore('notes').put(row));
     t.oncomplete = () => {
       noteBackupMutation('books');
       resolve();
@@ -896,7 +888,7 @@ async function refreshBookDependentViews() {
     await renderStats();
     const [billsAll, notesAll] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
     const bills = bookEntries(billsAll);
-    const notes = bookEntries(notesAll);
+    const notes = notesAll;
     updateRecordCompanion(bills, notes);
     updateMineCounts(bills.length, notes.length);
   }
@@ -904,7 +896,7 @@ async function refreshBookDependentViews() {
   else {
     const [billsAll, notesAll] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
     const bills = bookEntries(billsAll);
-    const notes = bookEntries(notesAll);
+    const notes = notesAll;
     updateRecordCompanion(bills, notes);
     updateMineCounts(bills.length, notes.length);
   }
@@ -1084,8 +1076,8 @@ function renderBookMoveTargets() {
   const confirm = $('#book-move-confirm');
   if (!box || !message || !confirm || !bookDeleteDraft) return;
   const draft = bookDeleteDraft;
-  const total = draft.records.length + draft.notes.length;
-  message.textContent = `「${draft.book.name}」里还有 ${total} 条记录（含顺手记）。`
+  const total = draft.records.length;
+  message.textContent = `「${draft.book.name}」里还有 ${total} 条收支记录。`
     + '删除前先选择要把它们移到哪个账本：';
   box.innerHTML = BOOKS.filter((book) => book.id !== draft.book.id).map((book) => {
     const selected = draft.targetId === book.id;
@@ -1110,10 +1102,8 @@ async function requestDeleteBook(bookId) {
     showToast('默认账本不能删除，可以重命名', 'info');
     return;
   }
-  const [recordsAll, notesAll] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
-  const records = bookEntries(recordsAll, book.id);
-  const notes = bookEntries(notesAll, book.id);
-  if (!records.length && !notes.length) {
+  const records = bookEntries(await dbGetAll('records'), book.id);
+  if (!records.length) {
     const yes = await appConfirm({
       title: `删除「${book.name}」？`,
       message: '这个账本里还没有记录，删除后可以在提示条里撤销。',
@@ -1134,7 +1124,7 @@ async function requestDeleteBook(bookId) {
     });
     return;
   }
-  bookDeleteDraft = { book, records, notes, targetId: '' };
+  bookDeleteDraft = { book, records, targetId: '' };
   renderBookMoveTargets();
   $('#book-move-modal').classList.remove('hidden');
 }
@@ -1145,15 +1135,15 @@ async function confirmDeleteBookWithMove() {
   const target = bookById(draft.targetId);
   if (!target) return;
   const wasCurrent = state.currentBookId === draft.book.id;
-  const movedCount = draft.records.length + draft.notes.length;
+  const movedCount = draft.records.length;
   closeBookMoveModal();
   try {
     await dbMoveBookAndDelete(draft.book.id, target.id);
     await loadBooks();
     if (wasCurrent) await setCurrentBook(target.id);
     else await refreshBookDependentViews();
-    showUndo(`已删除「${draft.book.name}」，${movedCount} 条记录移到「${target.name}」`, async () => {
-      await dbRestoreBookSnapshot(draft.book, draft.records, draft.notes);
+    showUndo(`已删除「${draft.book.name}」，${movedCount} 条收支记录移到「${target.name}」`, async () => {
+      await dbRestoreBookSnapshot(draft.book, draft.records);
       await loadBooks();
       if (wasCurrent) await setCurrentBook(draft.book.id);
       else await refreshBookDependentViews();
@@ -2165,7 +2155,6 @@ function renderNoteCard(cat) {
         <div class="subcat-chips" id="card-subcat-chips"></div>
       </div>
       ${recordDateRowHtml()}
-      ${recordBookRowHtml()}
       ${isPassword ? '' : `
       <div class="field-label">标题（可选）</div>
       <input id="note-title" class="text-input" placeholder="如：买药">`}
@@ -2235,9 +2224,7 @@ function renderNoteCard(cat) {
 
   if (isPassword) {
     bindSecretToggle('#password-value', '#password-toggle');
-    $('#view-passwords').addEventListener('click', () => {
-      openPasswordBook('', state.cardBookId || state.currentBookId);
-    });
+    $('#view-passwords').addEventListener('click', () => openPasswordBook());
   }
   $('#note-save').addEventListener('click', submitNoteCard);
 }
@@ -2254,14 +2241,7 @@ function bindSecretToggle(inputSel, buttonSel) {
   });
 }
 
-function openPasswordBook(categoryName = '', bookId = '', skipBookSwitch = false) {
-  const targetBookId = Core.normalizeBookId(bookId || state.currentBookId);
-  if (!skipBookSwitch && targetBookId !== state.currentBookId) {
-    setCurrentBook(targetBookId)
-      .then(() => openPasswordBook(categoryName, targetBookId, true))
-      .catch(() => {});
-    return;
-  }
+function openPasswordBook(categoryName = '') {
   const cat = passwordCategory();
   const targetCategory = categoryName || (cat ? cat.name : PASSWORD_CAT_NAME);
   closeCard();
@@ -2360,7 +2340,6 @@ async function submitExpenseCard() {
 async function submitNoteCard() {
   if (cardSaving) return;
   const cat = topCatsOfType('note').find((c) => c.name === state.selectedCat);
-  const bookId = state.cardBookId || state.currentBookId;
   if (isPasswordCategory(cat)) {
     const name = $('#password-name').value.trim();
     const password = $('#password-value').value;
@@ -2368,7 +2347,7 @@ async function submitNoteCard() {
     if (!password) { showToast('请输入实际密码', 'warning'); return; }
     cardSaving = true;
     try {
-      const existing = await findPasswordByName(name, state.selectedCat, null, bookId);
+      const existing = await findPasswordByName(name, state.selectedCat);
       if (existing) {
         const yes = await appConfirm({
           title: '覆盖已有密码？',
@@ -2379,7 +2358,7 @@ async function submitNoteCard() {
         if (!yes) return;
       }
       playDoneFeedback($('#note-save'));
-      await savePasswordEntry(name, password, state.selectedCat, state.selectedSubcat, existing, bookId);
+      await savePasswordEntry(name, password, state.selectedCat, state.selectedSubcat, existing);
     } finally {
       cardSaving = false;
     }
@@ -2409,7 +2388,7 @@ async function submitNoteCard() {
   try {
     await saveNoteEntry(title, state.noteChecklist ? '清单'
       : (text || (catName === REMIND_CAT_NAME ? REMIND_CAT_NAME : '')), catName, '', remindAt, items,
-    state.selectedSubcat, bookId);
+    state.selectedSubcat);
   } finally {
     cardSaving = false;
   }
@@ -2506,13 +2485,12 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, new
   closeCard(); // 回到标签列表，接着记下一笔
 }
 
-async function saveNoteEntry(title, text, category, remark, remindAt, items, subcategory, bookId = state.currentBookId) {
+async function saveNoteEntry(title, text, category, remark, remindAt, items, subcategory) {
   const note = {
     text,
     category: category || '',
     remark: remark || '',
     date: recordDateForSave(),
-    bookId: Core.normalizeBookId(bookId),
   };
   if (title) note.title = title;
   if (subcategory) note.subcategory = subcategory;
@@ -2535,16 +2513,16 @@ function normalizedPasswordName(value) {
   return String(value || '').trim().toLocaleLowerCase();
 }
 
-async function findPasswordByName(name, category, exceptId = null, bookId = state.currentBookId) {
+async function findPasswordByName(name, category, exceptId = null) {
   const wanted = normalizedPasswordName(name);
   if (!wanted) return null;
-  const rows = bookEntries(await dbGetAll('notes'), bookId);
+  const rows = await dbGetAll('notes');
   return rows.find((n) => n.id !== exceptId
     && (n.category || '') === (category || '')
     && normalizedPasswordName(n.text) === wanted) || null;
 }
 
-async function savePasswordEntry(name, password, category, subcategory, existing, bookId = state.currentBookId) {
+async function savePasswordEntry(name, password, category, subcategory, existing) {
   hideInfo();
   hideUndo();
   const before = existing ? { ...existing } : null;
@@ -2554,8 +2532,8 @@ async function savePasswordEntry(name, password, category, subcategory, existing
     category: category || '',
     password,
     date: recordDateForSave(),
-    bookId: Core.normalizeBookId(bookId),
   };
+  delete note.bookId;
   delete note.items;
   delete note.remindAt;
   delete note.remindDone;
@@ -3054,8 +3032,7 @@ function updateRecordCompanion(bills, notes) {
   const title = $('#companion-title');
   if (!title) return;
   const today = dayKey(Date.now());
-  const count = (bills || []).filter((r) => dayKey(r.date) === today).length
-    + (notes || []).filter((n) => dayKey(n.date) === today).length;
+  const count = (bills || []).filter((r) => dayKey(r.date) === today).length;
   title.textContent = count ? `今天 ${count} 笔` : '今天暂无记录';
   const sub = $('#companion-sub');
   if (sub) sub.textContent = currentBook().name;
@@ -3314,7 +3291,7 @@ async function renderDetail() {
   ]);
   updateBookBalances(billsAll);
   const bills = bookEntries(billsAll, state.currentBookId);
-  const notes = bookEntries(notesAll, state.currentBookId);
+  const notes = notesAll;
   detailDataCache.bills = bills;
   detailDataCache.notes = notes;
   updateMineCounts(bills.length, notes.length);
@@ -3522,7 +3499,8 @@ function entryRow(entry, hideCatName, detailType = entry.detailType || '', fullT
  * 不只是"没有数据"，还要说清楚**这里是什么**、**我该干嘛**。 */
 function renderDetailEmpty(empty, type, range, category, subcategory = '') {
   const scope = range === 'all' ? '' : '这个范围里';
-  const bookName = `「${currentBook().name}」`;
+  const usesBook = type === 'expense' || type === 'income';
+  const bookName = usesBook ? `「${currentBook().name}」` : '';
   let text = '';
   let action = '去记一笔';
 
@@ -3533,8 +3511,8 @@ function renderDetailEmpty(empty, type, range, category, subcategory = '') {
     text = `${bookName}${scope ? '这个范围里' : ''}没有「${categoryLabel}」的记录。\n\n点上方「筛选」可以换分类，或者看全部分类。`;
   } else if (type === 'all') {
     text = scope
-      ? `${bookName}这个范围里还没有任何记录`
-      : `${bookName}还没有任何明细。\n\n回「记录」页，记一笔支出、收入或顺手记后，这里会按日期汇总展示。`;
+      ? '这个范围里还没有任何记录'
+      : '还没有任何明细。\n\n回「记录」页，记一笔支出、收入或顺手记后，这里会按日期汇总展示。';
   } else if (type === 'income') {
     text = scope
       ? `${bookName}这个范围里还没有收入`
@@ -3545,8 +3523,8 @@ function renderDetailEmpty(empty, type, range, category, subcategory = '') {
       : `${bookName}还没有支出。\n\n回「记录」页，点一下支出分类（餐饮 / 交通 …），填个金额就行。`;
   } else {
     text = scope
-      ? `${bookName}这个范围里还没有顺手记`
-      : `${bookName}还没有顺手记。\n\n顺手记是没有金额的那些：待办、密码、备忘。点一下对应的分类记一句就行。`;
+      ? '这个范围里还没有顺手记'
+      : '还没有顺手记。\n\n顺手记是没有金额的那些：待办、密码、备忘。点一下对应的分类记一句就行。';
   }
 
   const cat = empty.querySelector('.empty-cat');
@@ -4183,7 +4161,6 @@ async function toggleNotePinned(note) {
 
 function openEditNoteModal(note) {
   state.editingNoteId = note.id;
-  state.editingBookId = Core.recordBookId(note);
   state.editingNoteCategory = note.category || defaultNoteCategoryName();
   state.editingNoteSubcat = note.subcategory || '';
   state.editDate = dayKey(note.date || Date.now());
@@ -4198,7 +4175,6 @@ function openEditNoteModal(note) {
   $('#note-edit-remark').value = noteRemarkText(note);
   const isChecklist = state.editingNoteCategory === CHECKLIST_CAT_NAME;
   renderNoteEditCats();
-  syncEditBookRows();
   syncNoteEditItems();
 
   $('#note-modal').classList.remove('hidden');
@@ -4207,10 +4183,8 @@ function openEditNoteModal(note) {
 
 function openEditPasswordModal(note) {
   state.editingPasswordId = note.id;
-  state.editingBookId = Core.recordBookId(note);
   state.editDate = dayKey(note.date || Date.now());
   syncEditDateRows();
-  syncEditBookRows();
   $('#password-edit-name').value = note.text || '';
   $('#password-edit-value').value = note.password || '';
   $('#password-edit-value').type = 'password';
@@ -4222,7 +4196,6 @@ function openEditPasswordModal(note) {
 function closePasswordModal() {
   $('#password-edit-modal').classList.add('hidden');
   state.editingPasswordId = null;
-  state.editingBookId = state.currentBookId;
   $('#password-edit-name').value = '';
   $('#password-edit-value').value = '';
 }
@@ -4235,9 +4208,7 @@ async function handleSavePassword() {
   const rows = await dbGetAll('notes');
   const old = rows.find((n) => n.id === state.editingPasswordId);
   if (!old) { closePasswordModal(); return; }
-  const targetBookId = Core.normalizeBookId(state.editingBookId || Core.recordBookId(old));
   const duplicate = rows.find((n) => n.id !== old.id
-    && Core.recordBookId(n) === targetBookId
     && (n.category || '') === (old.category || '')
     && normalizedPasswordName(n.text) === normalizedPasswordName(name));
   if (duplicate) {
@@ -4249,8 +4220,8 @@ async function handleSavePassword() {
     text: name,
     password,
     date: editedDateForSave(old.date),
-    bookId: targetBookId,
   };
+  delete next.bookId;
   delete next.tags;
   hideUndo();
   await dbPut('notes', next);
@@ -4354,7 +4325,6 @@ function closeNoteModal() {
   state.editingNoteId = null;
   state.editingNoteCategory = null;
   state.editingNoteSubcat = '';
-  state.editingBookId = state.currentBookId;
 }
 
 async function handleSaveNote() {
@@ -4391,8 +4361,8 @@ async function handleSaveNote() {
     subcategory: state.editingNoteSubcat || '',
     remark: $('#note-edit-remark').value.trim(),
     date: nextDate,
-    bookId: Core.normalizeBookId(state.editingBookId || Core.recordBookId(old)),
   };
+  delete next.bookId;
   if (title) next.title = title;
   else delete next.title;
   delete next.tags; // 老的标签字段不再使用
@@ -7355,7 +7325,7 @@ async function collectBackup() {
     return { ...row, bookId: Core.DEFAULT_BOOK_ID };
   };
   const records = recordsRaw.map(withBook);
-  const notes = notesRaw.map(withBook);
+  const notes = notesRaw.map(({ bookId, ...row }) => row);
   const pending = pendingRaw.map(withBook);
   return {
     app: BACKUP_APP,
@@ -7519,10 +7489,14 @@ function normalizeIncomingBackupData(data) {
       ? { ...row, bookId: id }
       : { ...row, bookId: Core.DEFAULT_BOOK_ID };
   };
+  const withoutBook = (row) => {
+    const { bookId, ...rest } = row || {};
+    return rest;
+  };
   return {
     books,
     records: (data.records || []).map(withBook),
-    notes: (data.notes || []).map(withBook),
+    notes: (data.notes || []).map(withoutBook),
     pending: (data.pending || []).map(withBook),
     categories: data.categories || [],
     budgets: data.budgets || [],
@@ -8519,7 +8493,7 @@ async function renderMine() {
   ]);
   updateBookBalances(billsAll);
   const bills = bookEntries(billsAll, state.currentBookId);
-  const notes = bookEntries(notesAll, state.currentBookId);
+  const notes = notesAll;
   updateMineCounts(bills.length, notes.length);
   await renderCategories({ bills, notes }); // 这里会先把分类读进来，再算数量
   $('#mine-cat-summary').textContent =

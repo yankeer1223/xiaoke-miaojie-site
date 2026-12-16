@@ -4215,7 +4215,9 @@ body.kb-open {
 .detail-book-scope {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
+  row-gap: 2px;
   margin: 3px 2px 8px;
   color: var(--text-2);
   font-size: var(--fs-11);
@@ -4229,6 +4231,13 @@ body.kb-open {
   color: var(--brand);
   font-weight: 600;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-book-scope small {
+  margin-left: 1px;
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  opacity: 0.72;
   white-space: nowrap;
 }
 
