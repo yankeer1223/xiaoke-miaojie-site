@@ -292,6 +292,8 @@ function syncBookSelectors() {
   document.querySelectorAll('[data-book-current-label]').forEach((el) => {
     el.textContent = book.name;
   });
+  const search = $('#detail-search-input');
+  if (search) search.placeholder = `搜索「${book.name}」的明细`;
   renderBookManageList();
 }
 
@@ -906,7 +908,21 @@ async function setCurrentBook(bookId) {
   }
   syncBookSelectors();
   await refreshBookDependentViews();
+  playBookScopeTransition();
   return true;
+}
+
+let bookScopeAnimTimer = 0;
+function playBookScopeTransition() {
+  const page = document.querySelector('.page.active');
+  if (!page) return;
+  clearTimeout(bookScopeAnimTimer);
+  page.classList.remove('book-scope-refresh');
+  void page.offsetWidth;
+  page.classList.add('book-scope-refresh');
+  bookScopeAnimTimer = setTimeout(() => {
+    page.classList.remove('book-scope-refresh');
+  }, 230);
 }
 
 function bookPickerValue() {
@@ -3022,9 +3038,9 @@ function updateRecordCompanion(bills, notes) {
   const today = dayKey(Date.now());
   const count = (bills || []).filter((r) => dayKey(r.date) === today).length
     + (notes || []).filter((n) => dayKey(n.date) === today).length;
-  title.textContent = count ? `今天记了 ${count} 笔` : '今天还没有记录';
+  title.textContent = count ? `今天 ${count} 笔` : '今天暂无记录';
   const sub = $('#companion-sub');
-  if (sub) sub.textContent = count ? '小可猫帮你看着账本' : '先点一个分类试试';
+  if (sub) sub.textContent = currentBook().name;
   const img = $('#companion-cat');
   if (img) img.src = state.companionMood === 'happy'
     ? './icons/xiaoke-ip-cheer.png'
@@ -3455,7 +3471,7 @@ function syncDetailSearchBar(type) {
   if (!shell || !bar || !input || !clear) return;
   shell.classList.remove('hidden');
   if (page) page.classList.add('detail-search-visible');
-  input.placeholder = '搜索全部明细';
+  input.placeholder = `搜索「${currentBook().name}」的明细`;
   input.value = state.detailSearch || '';
   clear.classList.toggle('hidden', !state.detailSearch);
 }
@@ -3487,6 +3503,7 @@ function entryRow(entry, hideCatName, detailType = entry.detailType || '', fullT
  * 不只是"没有数据"，还要说清楚**这里是什么**、**我该干嘛**。 */
 function renderDetailEmpty(empty, type, range, category, subcategory = '') {
   const scope = range === 'all' ? '' : '这个范围里';
+  const bookName = `「${currentBook().name}」`;
   let text = '';
   let action = '去记一笔';
 
@@ -3494,17 +3511,23 @@ function renderDetailEmpty(empty, type, range, category, subcategory = '') {
     const categoryLabel = subcategory
       ? `${category} · ${subcategory === NO_SUBCATEGORY_FILTER ? '未选子分类' : subcategory}`
       : category;
-    text = `${scope ? '这个范围里' : ''}没有「${categoryLabel}」的记录。\n\n点上方「筛选」可以换分类，或者看全部分类。`;
+    text = `${bookName}${scope ? '这个范围里' : ''}没有「${categoryLabel}」的记录。\n\n点上方「筛选」可以换分类，或者看全部分类。`;
   } else if (type === 'all') {
     text = scope
-      ? '这个范围里还没有任何记录'
-      : '还没有任何明细。\n\n回「记录」页，记一笔支出、收入或顺手记后，这里会按日期汇总展示。';
+      ? `${bookName}这个范围里还没有任何记录`
+      : `${bookName}还没有任何明细。\n\n回「记录」页，记一笔支出、收入或顺手记后，这里会按日期汇总展示。`;
   } else if (type === 'income') {
-    text = scope ? '这个范围里还没有收入' : '还没有收入。\n\n回「记录」页，点下面那一行收入分类（工资 / 红包 / 其他收入）就能记。';
+    text = scope
+      ? `${bookName}这个范围里还没有收入`
+      : `${bookName}还没有收入。\n\n回「记录」页，点下面那一行收入分类（工资 / 红包 / 其他收入）就能记。`;
   } else if (type === 'expense') {
-    text = scope ? '这个范围里还没有支出' : '还没有支出。\n\n回「记录」页，点一下支出分类（餐饮 / 交通 …），填个金额就行。';
+    text = scope
+      ? `${bookName}这个范围里还没有支出`
+      : `${bookName}还没有支出。\n\n回「记录」页，点一下支出分类（餐饮 / 交通 …），填个金额就行。`;
   } else {
-    text = scope ? '这个范围里还没有顺手记' : '还没有顺手记。\n\n顺手记是没有金额的那些：待办、密码、备忘。点一下对应的分类记一句就行。';
+    text = scope
+      ? `${bookName}这个范围里还没有顺手记`
+      : `${bookName}还没有顺手记。\n\n顺手记是没有金额的那些：待办、密码、备忘。点一下对应的分类记一句就行。`;
   }
 
   const cat = empty.querySelector('.empty-cat');
@@ -5873,6 +5896,11 @@ function ensureStatsPanes() {
     pane.dataset.range = range;
     pane.innerHTML = `
       <div class="stat-card">
+        <div class="stat-book-scope">
+          <span aria-hidden="true">📒</span>
+          <span>当前账本</span>
+          <b data-book-current-label>日常账本</b>
+        </div>
         <div class="stat-summary">
           <div class="stat-item">
             <div class="stat-item-label stat-label"></div>
@@ -6027,6 +6055,7 @@ async function renderStats() {
     getMonthlyBudget(bookId),
   ]);
   ensureStatsPanes();
+  syncBookSelectors();
   STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, budget));
   if (state.statsRange === 'day') renderStatsPane('day', records, budget);
   const activePane = statsPaneFor(state.statsRange);
