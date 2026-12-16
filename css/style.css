@@ -147,7 +147,7 @@ body {
 .page {
   display: none;
   /* 页头去掉了，安全区（状态栏 / 灵动岛）由页面自己让开 */
-  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px 16px;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 16px 16px;
 }
 .page.active {
   display: block;
@@ -170,7 +170,7 @@ body {
      "分类没几个"的记录页也能上滑，反而把标签滑出屏幕 —— 已删除。 */
 }
 
-/* 记录页状态：今日笔数小胶囊 + 小可猫图标，和四页标题栏保持同高 */
+/* 记录页只保留小可猫图标，和四页标题栏保持同高 */
 .record-header {
   align-items: center;
 }
@@ -182,22 +182,6 @@ body {
   min-width: 0;
   margin-left: auto;
   flex-shrink: 0;
-}
-.companion-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  min-height: 26px;
-  padding: 4px 8px;
-  border-radius: var(--r-pill);
-  background: var(--brand-tint);
-  color: var(--brand);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  white-space: nowrap;
 }
 .companion-cat {
   display: block;
@@ -4134,14 +4118,14 @@ body.kb-open {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 180px;
+  max-width: 220px;
   min-width: 0;
-  min-height: 40px;
-  padding: 4px 9px 4px 7px;
-  border: 1px solid rgba(166, 61, 94, 0.2);
-  border-radius: 15px;
-  background: rgba(242, 177, 192, 0.16);
-  color: var(--brand);
+  min-height: 32px;
+  padding: 4px 9px 4px 8px;
+  border: 1px solid rgba(166, 61, 94, 0.16);
+  border-radius: var(--r-pill);
+  background: rgba(255, 253, 251, 0.68);
+  color: var(--text);
   font-family: inherit;
   font-size: var(--fs-12);
   line-height: 1;
@@ -4149,7 +4133,7 @@ body.kb-open {
   transition: background 0.12s ease, transform 0.12s ease;
 }
 .header-book-pill:active {
-  background: var(--brand-tint);
+  background: rgba(242, 177, 192, 0.24);
   transform: scale(0.98);
 }
 .header-book-icon {
@@ -4162,6 +4146,7 @@ body.kb-open {
   font-size: 14px;
 }
 .header-book-pill b {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   font-size: var(--fs-12);
@@ -4169,35 +4154,26 @@ body.kb-open {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.header-book-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 0;
-  text-align: left;
-  line-height: 1.1;
-}
-.header-book-copy small {
-  max-width: 100%;
-  overflow: hidden;
+.header-book-sep {
+  flex-shrink: 0;
   color: var(--text-2);
-  font-size: 10px;
-  font-weight: 400;
-  line-height: 1.1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 11px;
+  opacity: 0.45;
 }
-.header-book-copy small span {
+.header-book-balance {
+  flex-shrink: 0;
   color: var(--brand);
+  font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .header-book-chev {
   flex-shrink: 0;
+  color: var(--text-2);
   font-size: 12px;
   line-height: 1;
-  opacity: 0.66;
+  opacity: 0.55;
 }
 
 .detail-book-scope {
@@ -4252,29 +4228,16 @@ body.kb-open {
   }
 }
 @media (max-width: 340px) {
-  .list-header {
-    height: 60px;
-    min-height: 60px;
-  }
   .page-title-group { gap: 6px; }
   .record-header { gap: 6px; }
   .header-book-pill {
-    max-width: 140px;
+    max-width: 175px;
     gap: 4px;
     padding: 4px 7px 4px 6px;
   }
-  .record-companion {
-    flex-direction: column;
-    gap: 0;
-  }
-  .companion-count {
-    min-height: 20px;
-    padding: 2px 6px;
-    font-size: 9.5px;
-  }
   .companion-cat {
-    width: 34px;
-    height: 38px;
+    width: 40px;
+    height: 44px;
     padding: 0;
   }
 }

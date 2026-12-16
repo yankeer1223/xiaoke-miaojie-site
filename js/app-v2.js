@@ -3036,13 +3036,8 @@ function inDetailTime(ts) {
   return inRange(ts, state.detailRange);
 }
 
-// 记录页页题状态：小可猫给一句状态，不单独占一张卡片
-function updateRecordCompanion(bills, notes) {
-  const title = $('#companion-title');
-  if (!title) return;
-  const today = dayKey(Date.now());
-  const count = (bills || []).filter((r) => dayKey(r.date) === today).length;
-  title.textContent = count ? `今日已记录 ${count} 笔` : '今日还没有记录';
+// 记录页页题只保留小可猫，不展示文字计数
+function updateRecordCompanion() {
   const img = $('#companion-cat');
   if (img) img.src = state.companionMood === 'happy'
     ? './icons/xiaoke-ip-cheer.png'
