@@ -3042,9 +3042,7 @@ function updateRecordCompanion(bills, notes) {
   if (!title) return;
   const today = dayKey(Date.now());
   const count = (bills || []).filter((r) => dayKey(r.date) === today).length;
-  title.textContent = count ? `今天 ${count} 笔` : '今天暂无记录';
-  const sub = $('#companion-sub');
-  if (sub) sub.textContent = count ? '小可猫看着账本' : '点个分类试试';
+  title.textContent = `${count} 笔`;
   const img = $('#companion-cat');
   if (img) img.src = state.companionMood === 'happy'
     ? './icons/xiaoke-ip-cheer.png'

@@ -170,36 +170,40 @@ body {
      "分类没几个"的记录页也能上滑，反而把标签滑出屏幕 —— 已删除。 */
 }
 
-/* 记录页状态：并入页题，只作为一行轻量提示，不再单独形成卡片模块 */
+/* 记录页状态：今日笔数小胶囊 + 小可猫图标，和四页标题栏保持同高 */
 .record-header {
   align-items: center;
-  min-height: 76px;
-  padding-top: 6px;
-  padding-bottom: 2px;
 }
 .record-companion {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 4px;
   min-width: 0;
-  max-width: 74%;
   margin-left: auto;
-  padding: 2px 4px 2px 0;
-}
-.record-header .record-companion {
-  max-width: 150px;
   flex-shrink: 0;
 }
-.record-header .companion-cat {
-  width: 54px;
-  height: 64px;
+.companion-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 3px 6px;
+  border-radius: var(--r-pill);
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
 }
 .companion-cat {
   display: block;
-  width: 58px;
-  height: 68px;
-  padding: 5px 2px 3px;
+  width: 44px;
+  height: 48px;
+  padding: 2px 0;
   flex-shrink: 0;
   object-fit: contain;
   filter: drop-shadow(0 3px 6px rgba(126, 78, 68, 0.1));
@@ -212,30 +216,6 @@ body {
   0%, 100% { transform: rotate(0) translateY(0); }
   30% { transform: rotate(-5deg) translateY(-3px); }
   65% { transform: rotate(4deg) translateY(-1px); }
-}
-.companion-copy {
-  min-width: 0;
-  text-align: right;
-}
-.companion-copy b {
-  display: block;
-  font-size: var(--fs-12);
-  font-weight: 600;
-  color: var(--text);
-  line-height: 1.25;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.companion-copy span {
-  display: block;
-  margin-top: 1px;
-  font-size: var(--fs-11);
-  color: var(--text-2);
-  line-height: 1.3;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* 卡片容器：没展开时是空的，别让它占一个 gap 的位置。
@@ -1023,8 +1003,9 @@ body.kb-open {
   letter-spacing: 0.04em;
   /* 大标题：不是一行干巴巴的小字（用户反馈"太干"）。
      保留固定最小高度：明细/统计右侧有分段控件、"我的"没有，不定高的话切 Tab 内容起点会跳。 */
+  height: 52px;
   min-height: 52px;
-  margin: 2px 0 16px;
+  margin: 0 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1066,10 +1047,6 @@ body.kb-open {
   object-fit: contain;
   filter: drop-shadow(0 4px 8px rgba(92, 59, 49, 0.1));
 }
-#page-stats .list-header {
-  margin-bottom: 4px;
-}
-
 /* ===== 列表排序切换 ===== */
 .sort-switch {
   position: relative;
@@ -4130,7 +4107,7 @@ body.kb-open {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 152px;
+  max-width: 180px;
   min-width: 0;
   min-height: 40px;
   padding: 4px 9px 4px 7px;
@@ -4251,17 +4228,12 @@ body.kb-open {
   .page-title-group { gap: 6px; }
   .record-header { gap: 6px; }
   .header-book-pill {
-    max-width: 112px;
+    max-width: 130px;
     gap: 4px;
     padding: 4px 7px 4px 6px;
   }
-  .record-header .record-companion { max-width: 102px; }
-  #companion-sub { display: none; }
-  .record-header .companion-copy b { font-size: 11px; }
-  .record-header .companion-cat {
-    width: 36px;
-    height: 48px;
-  }
+  .companion-count { padding: 2px 5px; }
+  .companion-cat { width: 38px; height: 44px; }
 }
 
 .book-manage-list {
