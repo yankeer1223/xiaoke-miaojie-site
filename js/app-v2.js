@@ -272,8 +272,16 @@ function formatBookBalance(value) {
   return `${amount < 0 ? '-' : ''}¥${fmtAmount(Math.abs(amount))}`;
 }
 
+function syncBookBalanceLabels() {
+  const balance = formatBookBalance(BOOK_BALANCES.get(state.currentBookId) || 0);
+  document.querySelectorAll('[data-book-balance-label]').forEach((el) => {
+    el.textContent = balance;
+  });
+}
+
 function updateBookBalances(records) {
   BOOK_BALANCES = Core.bookBalances(records, BOOKS.map((book) => book.id));
+  syncBookBalanceLabels();
   renderBookManageList();
   const sheet = $('#book-sheet');
   if (sheet && !sheet.classList.contains('hidden')) renderBookSheet();
@@ -306,6 +314,7 @@ function syncBookSelectors() {
   document.querySelectorAll('[data-book-current-label]').forEach((el) => {
     el.textContent = book.name;
   });
+  syncBookBalanceLabels();
   const search = $('#detail-search-input');
   if (search) search.placeholder = `搜索「${book.name}」的明细`;
   renderBookManageList();
@@ -3035,7 +3044,7 @@ function updateRecordCompanion(bills, notes) {
   const count = (bills || []).filter((r) => dayKey(r.date) === today).length;
   title.textContent = count ? `今天 ${count} 笔` : '今天暂无记录';
   const sub = $('#companion-sub');
-  if (sub) sub.textContent = currentBook().name;
+  if (sub) sub.textContent = count ? '小可猫看着账本' : '点个分类试试';
   const img = $('#companion-cat');
   if (img) img.src = state.companionMood === 'happy'
     ? './icons/xiaoke-ip-cheer.png'
@@ -5885,14 +5894,6 @@ function ensureStatsPanes() {
     pane.dataset.range = range;
     pane.innerHTML = `
       <div class="stat-card">
-        <div class="stat-book-scope">
-          <div class="stat-book-scope-name">
-            <span aria-hidden="true">📒</span>
-            <span>当前账本</span>
-            <b data-book-current-label>日常账本</b>
-          </div>
-          <span class="stat-book-balance">当前余额 <strong class="stat-book-balance-value">¥0</strong></span>
-        </div>
         <div class="stat-summary">
           <div class="stat-item">
             <div class="stat-item-label stat-label"></div>
@@ -6001,11 +6002,9 @@ function moveStatsCarousel(dx, dragState) {
   setSwitchIndicator(document.querySelector('.stats-range-bar .sort-switch'), idx - move / step, false);
 }
 
-function renderStatsPane(range, records, budget, bookBalance = 0) {
+function renderStatsPane(range, records, budget) {
   const pane = statsPaneFor(range);
   if (!pane) return;
-  const balanceEl = pane.querySelector('.stat-book-balance-value');
-  if (balanceEl) balanceEl.textContent = formatBookBalance(bookBalance);
   const customRange = range === 'day'
     ? { from: state.statsDay, to: state.statsEndDay || state.statsDay }
     : undefined;
@@ -6050,11 +6049,10 @@ async function renderStats() {
   ]);
   updateBookBalances(recordsAll);
   const records = bookEntries(recordsAll, bookId);
-  const bookBalance = BOOK_BALANCES.get(bookId) || 0;
   ensureStatsPanes();
   syncBookSelectors();
-  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, budget, bookBalance));
-  if (state.statsRange === 'day') renderStatsPane('day', records, budget, bookBalance);
+  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, budget));
+  if (state.statsRange === 'day') renderStatsPane('day', records, budget);
   const activePane = statsPaneFor(state.statsRange);
   const activeHasCats = activePane && !activePane.querySelector('.stat-cats').classList.contains('hidden');
   const pageIp = $('#stats-page-ip');

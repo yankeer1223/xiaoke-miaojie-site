@@ -3419,46 +3419,6 @@ body.kb-open {
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
-.stat-book-scope {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: -2px 0 10px;
-  color: var(--text-2);
-  font-size: var(--fs-11);
-  line-height: 1.25;
-}
-.stat-book-scope-name {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.stat-book-scope-name > span:first-child { font-size: 13px; }
-.stat-book-scope-name > span:nth-child(2) { opacity: 0.8; }
-.stat-book-scope-name b {
-  max-width: 180px;
-  overflow: hidden;
-  color: var(--brand);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.stat-book-balance {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-.stat-book-balance strong {
-  color: var(--text);
-  font-size: var(--fs-12);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
 .stat-budget-inline {
   margin-top: 14px;
   padding-top: 12px;
@@ -4170,12 +4130,12 @@ body.kb-open {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 142px;
+  max-width: 152px;
   min-width: 0;
-  min-height: 30px;
+  min-height: 40px;
   padding: 4px 9px 4px 7px;
   border: 1px solid rgba(166, 61, 94, 0.2);
-  border-radius: var(--r-pill);
+  border-radius: 15px;
   background: rgba(242, 177, 192, 0.16);
   color: var(--brand);
   font-family: inherit;
@@ -4204,6 +4164,30 @@ body.kb-open {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.header-book-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+  line-height: 1.1;
+}
+.header-book-copy small {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.header-book-copy small span {
+  color: var(--brand);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .header-book-chev {
   flex-shrink: 0;
@@ -4272,6 +4256,7 @@ body.kb-open {
     padding: 4px 7px 4px 6px;
   }
   .record-header .record-companion { max-width: 102px; }
+  #companion-sub { display: none; }
   .record-header .companion-copy b { font-size: 11px; }
   .record-header .companion-cat {
     width: 36px;
