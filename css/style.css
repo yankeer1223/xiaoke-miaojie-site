@@ -2815,7 +2815,7 @@ body.kb-open {
 .csv-map-subrow td:nth-child(3) { white-space: normal; }
 .csv-category-wrap {
   max-height: none;
-  overflow: visible;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--card);
