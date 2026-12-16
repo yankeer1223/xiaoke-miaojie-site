@@ -993,8 +993,13 @@
       income: namesByKind.income.has('其他收入') ? '其他收入'
         : (namesByKind.income.has('其他') ? '其他' : '其他收入'),
     };
-    function resolveCategory(rawValue, kind) {
-      let name = String(rawValue == null ? '' : rawValue).trim().replace(/\s+/g, ' ');
+    const categoryOverrides = map.categoryTargets && typeof map.categoryTargets === 'object'
+      ? map.categoryTargets : {};
+    function cleanCategoryName(rawValue) {
+      return String(rawValue == null ? '' : rawValue).trim().replace(/\s+/g, ' ');
+    }
+    function defaultResolveCategory(rawValue, kind) {
+      let name = cleanCategoryName(rawValue);
       if (!name) name = fallbackByKind[kind];
       if (name === '其它') name = fallbackByKind[kind];
       if (kind === 'income' && name === '其他'
@@ -1008,6 +1013,27 @@
         return { name: alt, isNew: !namesByKind[kind].has(alt) };
       }
       return { name, isNew: true };
+    }
+    function resolveCategory(rawValue, kind) {
+      const sourceName = cleanCategoryName(rawValue);
+      const def = defaultResolveCategory(sourceName, kind);
+      const key = `${kind}|${sourceName}`;
+      const override = Object.prototype.hasOwnProperty.call(categoryOverrides, key)
+        ? String(categoryOverrides[key]) : '';
+      let target = { ...def };
+      if (override === '__new__' && def.isNew) {
+        target = { ...def };
+      } else if (override && override !== '__new__' && namesByKind[kind].has(override)) {
+        target = { name: override, isNew: false };
+      }
+      return {
+        name: target.name,
+        isNew: target.isNew,
+        defaultName: def.name,
+        defaultIsNew: def.isNew,
+        canCreate: def.isNew,
+        merged: target.name !== def.name || (def.isNew && !target.isNew),
+      };
     }
 
     const out = {
@@ -1029,6 +1055,7 @@
       records: [],
       toInsert: [],
       newCategories: [],
+      categoryChoices: [],
       reusedCategoryCount: 0,
       typeValues,
       unknownTypeValues,
@@ -1038,6 +1065,7 @@
 
     const existingFp = new Set((existingRecords || []).map(csvRecordFingerprint));
     const newCatMap = new Map();
+    const categoryChoiceMap = new Map();
     const reusedKeys = new Set();
     const offset = Number.isFinite(Number(dataRowOffset)) ? Number(dataRowOffset) : 2;
     const addInvalid = (rowNumber, reason) => {
@@ -1122,11 +1150,32 @@
       } else {
         reusedKeys.add(catKey);
       }
+      const choiceKey = `${kind}|${cleanCategoryName(rawCategory)}`;
+      const prevChoice = categoryChoiceMap.get(choiceKey);
+      if (prevChoice) {
+        prevChoice.count += 1;
+      } else {
+        categoryChoiceMap.set(choiceKey, {
+          key: choiceKey,
+          sourceName: cleanCategoryName(rawCategory) || '未填写分类',
+          kind,
+          count: 1,
+          defaultName: cat.defaultName,
+          defaultIsNew: cat.defaultIsNew,
+          canCreate: cat.canCreate,
+          targetName: cat.name,
+          isNew: cat.isNew,
+          merged: cat.merged,
+        });
+      }
     });
     const kindRank = { expense: 0, income: 1 };
     out.newCategories = Array.from(newCatMap.values())
       .sort((a, b) => kindRank[a.kind] - kindRank[b.kind]
         || b.count - a.count || a.name.localeCompare(b.name));
+    out.categoryChoices = Array.from(categoryChoiceMap.values())
+      .sort((a, b) => kindRank[a.kind] - kindRank[b.kind]
+        || b.count - a.count || a.sourceName.localeCompare(b.sourceName));
     out.reusedCategoryCount = reusedKeys.size;
     out.ready = out.toInsert.length > 0 && out.unknownTypeValues.length === 0;
     return out;
@@ -1232,6 +1281,7 @@
     parseCsvDate,
     parseCsvAmount,
     normalizeCsvDirection,
+    csvRecordFingerprint,
     buildCsvImportPlan,
     createPrefs,
   };

@@ -2486,6 +2486,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && appDialogResolve) {
     e.preventDefault();
     finishAppDialog(false);
+  } else if (e.key === 'Escape' && !$('#csv-history-sheet').classList.contains('hidden')) {
+    e.preventDefault();
+    closeCsvHistorySheet();
   } else if (e.key === 'Escape' && csvPickState) {
     e.preventDefault();
     closeCsvPickSheet();
@@ -6911,6 +6914,7 @@ async function importBackup(file) {
   // 覆盖前先留一份现在的数据，导入出问题能退回去
   const before = await collectBackup();
   const metaBefore = readBackupMeta();
+  const historyBefore = readCsvImportHistory();
 
   try {
     const stores = ['records', 'notes', 'pending', 'categories', 'budgets'];
@@ -6931,9 +6935,13 @@ async function importBackup(file) {
     await renderMine();
     syncSortButtons();
     await markBackupCompleted(Date.parse(payload.exportedAt) || Date.now());
+    writeCsvImportHistory([]);
+    syncCsvImportHistoryUI();
     showUndo('已导入备份', async () => {
       await restoreBackup(before);
       writeBackupMeta(metaBefore);
+      writeCsvImportHistory(historyBefore);
+      syncCsvImportHistoryUI();
       const [bills, notes] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
       syncBackupSafetyUI(bills, notes);
     });
@@ -7091,6 +7099,34 @@ function openCsvPickSheet(kind, rawValue) {
         ...columns,
       ],
     }];
+  } else if (kind === 'categoryTarget') {
+    const choice = (csvImportState.plan.categoryChoices || []).find((item) => item.key === rawValue);
+    if (!choice) return;
+    const override = csvImportState.mapping.categoryTargets
+      && csvImportState.mapping.categoryTargets[choice.key];
+    title = `「${choice.sourceName}」导入后归到哪个分类？`;
+    sub = '可以保留为新建分类，也可以合并到已有的同收支分类';
+    selected = override
+      ? (override === '__new__' ? '__new__' : `existing:${override}`)
+      : (choice.isNew ? '__new__' : `existing:${choice.targetName}`);
+    const existing = topCatsOfKind(choice.kind).slice()
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const options = [];
+    if (choice.canCreate) {
+      options.push({
+        value: '__new__',
+        label: `新建「${choice.defaultName}」`,
+        sub: '作为单独的新分类保留',
+      });
+    }
+    existing.forEach((cat) => {
+      options.push({
+        value: `existing:${cat.name}`,
+        label: `「${cat.name}」`,
+        sub: '合并到已有分类',
+      });
+    });
+    sections = [{ title: '', options }];
   } else if (kind === 'typeValue') {
     const item = (csvImportState.plan.typeValues || []).find((row) => row.value === rawValue);
     title = `「${rawValue}」应该怎么归类？`;
@@ -7155,6 +7191,12 @@ function applyCsvPickValue(kind, rawValue, value) {
     if (!m.typeValues) m.typeValues = {};
     if (value) m.typeValues[rawValue] = value;
     else delete m.typeValues[rawValue];
+  } else if (kind === 'categoryTarget') {
+    if (!m.categoryTargets) m.categoryTargets = {};
+    if (value === '__new__') m.categoryTargets[rawValue] = '__new__';
+    else if (String(value).startsWith('existing:')) {
+      m.categoryTargets[rawValue] = String(value).slice(9);
+    }
   }
   closeCsvPickSheet();
   refreshCsvImportPlan();
@@ -7269,6 +7311,27 @@ function renderCsvImportModal() {
         ${subRows}
       </tbody>
     </table>`;
+  const categoryChoices = plan.categoryChoices || [];
+  $('#csv-import-categories').innerHTML = categoryChoices.length ? `
+    <div class="csv-section-title csv-category-title">分类合并</div>
+    <div class="csv-section-sub">默认同名沿用、没有就新建；点击右侧可以把上传分类合并到已有分类</div>
+    <div class="csv-category-wrap">
+      <table class="csv-map-table csv-category-table">
+        <thead><tr><th>上传文件中的分类</th><th>条数</th><th>导入后归类</th></tr></thead>
+        <tbody>${categoryChoices.map((item) => {
+          let action = '';
+          if (item.isNew) action = `新建「${item.targetName}」`;
+          else if (item.merged) action = `合并到「${item.targetName}」`;
+          else action = `使用「${item.targetName}」`;
+          return `
+            <tr>
+              <td>${item.kind === 'income' ? '收入' : '支出'} · ${escapeHtml(item.sourceName)}</td>
+              <td>${item.count}</td>
+              <td>${mapButton('categoryTarget', item.key, action)}</td>
+            </tr>`;
+        }).join('')}</tbody>
+      </table>
+    </div>` : '';
 
   const chips = [
     `<span class="csv-import-chip">有效 ${plan.validCount} 条</span>`,
@@ -7431,9 +7494,13 @@ function dbApplyCsvImport(records, categories) {
     const categoryStore = tx.objectStore('categories');
     const recordIds = [];
     const categoryIds = [];
-    (categories || []).forEach((cat) => {
+    const createdCategories = new Array((categories || []).length);
+    (categories || []).forEach((cat, index) => {
       const req = categoryStore.add(cat);
-      req.onsuccess = () => categoryIds.push(req.result);
+      req.onsuccess = () => {
+        categoryIds.push(req.result);
+        createdCategories[index] = { id: req.result, name: cat.name, kind: cat.kind };
+      };
     });
     (records || []).forEach((rec) => {
       const req = recordStore.add(rec);
@@ -7441,7 +7508,7 @@ function dbApplyCsvImport(records, categories) {
     });
     tx.oncomplete = () => {
       noteBackupMutation('records');
-      resolve({ recordIds, categoryIds });
+      resolve({ recordIds, categoryIds, createdCategories: createdCategories.filter(Boolean) });
     };
     tx.onerror = () => reject(tx.error || new Error('导入写入失败'));
     tx.onabort = () => reject(tx.error || new Error('导入已取消'));
@@ -7462,6 +7529,244 @@ function dbUndoCsvImport(result) {
     tx.onerror = () => reject(tx.error || new Error('撤销导入失败'));
     tx.onabort = () => reject(tx.error || new Error('撤销导入被中断'));
   }));
+}
+
+const CSV_IMPORT_HISTORY_KEY = 'miaojia-csv-import-history-v1';
+const CSV_IMPORT_HISTORY_MAX = 8;
+
+function readCsvImportHistory() {
+  const store = safeStorage();
+  if (!store) return [];
+  try {
+    const list = JSON.parse(store.getItem(CSV_IMPORT_HISTORY_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((item) => item && item.id).map((item) => ({
+      id: String(item.id),
+      createdAt: Math.max(0, Number(item.createdAt) || 0),
+      fileName: String(item.fileName || 'CSV 账单'),
+      recordIds: Array.isArray(item.recordIds) ? item.recordIds : [],
+      recordCount: Math.max(0, Number(item.recordCount) || (Array.isArray(item.recordIds) ? item.recordIds.length : 0)),
+      addedCategories: Array.isArray(item.addedCategories) ? item.addedCategories : [],
+      undone: !!item.undone,
+    })) : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function writeCsvImportHistory(list) {
+  const store = safeStorage();
+  if (!store) return;
+  try {
+    store.setItem(CSV_IMPORT_HISTORY_KEY, JSON.stringify((list || []).slice(0, CSV_IMPORT_HISTORY_MAX)));
+  } catch (err) { /* 存储不可用时保持当前会话可用 */ }
+}
+
+function addCsvImportHistory(batch) {
+  const list = readCsvImportHistory();
+  list.unshift(batch);
+  writeCsvImportHistory(list);
+  syncCsvImportHistoryUI();
+}
+
+function updateCsvImportHistory(batchId, patch) {
+  const list = readCsvImportHistory();
+  const at = list.findIndex((item) => item.id === batchId);
+  if (at >= 0) list[at] = { ...list[at], ...(patch || {}) };
+  writeCsvImportHistory(list);
+  syncCsvImportHistoryUI();
+}
+
+function syncCsvImportHistoryUI() {
+  const el = $('#csv-history-summary');
+  if (!el) return;
+  const list = readCsvImportHistory();
+  const latest = list.find((item) => !item.undone);
+  if (latest) {
+    const d = new Date(latest.createdAt || Date.now());
+    el.textContent = `${latest.recordCount} 条 · ${d.getMonth() + 1}月${d.getDate()}日`;
+  } else if (list.length) {
+    el.textContent = '已全部回退';
+  } else {
+    el.textContent = '暂无记录';
+  }
+}
+
+function dbDeleteCsvBatchIds(recordIds, categoryIds) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const tx = d.transaction(['records', 'categories'], 'readwrite');
+    const recordStore = tx.objectStore('records');
+    const categoryStore = tx.objectStore('categories');
+    (recordIds || []).forEach((id) => recordStore.delete(id));
+    (categoryIds || []).forEach((id) => categoryStore.delete(id));
+    tx.oncomplete = () => {
+      noteBackupMutation('records');
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error || new Error('回退导入失败'));
+    tx.onabort = () => reject(tx.error || new Error('回退导入被中断'));
+  }));
+}
+
+function dbRestoreCsvBatchSnapshot(snapshot) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const tx = d.transaction(['records', 'categories'], 'readwrite');
+    const recordStore = tx.objectStore('records');
+    const categoryStore = tx.objectStore('categories');
+    ((snapshot && snapshot.categories) || []).forEach((cat) => categoryStore.add(cat));
+    ((snapshot && snapshot.records) || []).forEach((rec) => recordStore.add(rec));
+    tx.oncomplete = () => {
+      noteBackupMutation('records');
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error || new Error('撤销回退失败'));
+    tx.onabort = () => reject(tx.error || new Error('撤销回退被中断'));
+  }));
+}
+
+async function prepareCsvBatchRollback(batch) {
+  const ids = new Set(batch.recordIds || []);
+  const allRecords = await dbGetAll('records');
+  const records = allRecords.filter((row) => ids.has(row.id));
+  const remaining = allRecords.filter((row) => !ids.has(row.id));
+  const allCats = await dbGetAll('categories');
+  const addedIds = new Set((batch.addedCategories || []).map((cat) => cat.id));
+  const categories = allCats.filter((cat) => addedIds.has(cat.id)
+    && !remaining.some((row) => row.category === cat.name
+      && (row.kind || 'expense') === (cat.kind || 'expense')));
+  return { records, categories };
+}
+
+function renderCsvHistorySheet() {
+  const box = $('#csv-history-list');
+  if (!box) return;
+  const list = readCsvImportHistory();
+  box.innerHTML = list.length ? list.map((item) => {
+    const d = new Date(item.createdAt || Date.now());
+    const p = (n) => String(n).padStart(2, '0');
+    const when = `${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`;
+    const newCats = (item.addedCategories || []).length;
+    return `
+      <div class="csv-history-item${item.undone ? ' undone' : ''}">
+        <div class="csv-history-main">
+          <b>${escapeHtml(item.fileName)}</b>
+          <small>${when} · 导入 ${item.recordCount} 条${newCats ? ` · 新增 ${newCats} 个分类` : ''}${item.undone ? ' · 已回退' : ''}</small>
+        </div>
+        <button type="button" class="mini-btn" data-csv-history-rollback="${escapeHtml(item.id)}"
+          ${item.undone ? 'disabled' : ''}>${item.undone ? '已回退' : '回退'}</button>
+      </div>`;
+  }).join('') : '<div class="csv-history-empty">还没有可回退的 CSV 导入记录</div>';
+}
+
+function openCsvHistorySheet() {
+  renderCsvHistorySheet();
+  $('#csv-history-sheet').classList.remove('hidden');
+}
+
+function closeCsvHistorySheet() {
+  $('#csv-history-sheet').classList.add('hidden');
+}
+
+async function rollbackCsvHistoryBatch(batchId) {
+  const batch = readCsvImportHistory().find((item) => item.id === batchId);
+  if (!batch || batch.undone) return;
+  const snapshot = await prepareCsvBatchRollback(batch);
+  closeCsvHistorySheet();
+  if (!snapshot.records.length && !snapshot.categories.length) {
+    showToast('这次导入的数据已经不在当前记录里', 'info', { duration: 4500 });
+    return;
+  }
+  const yes = await appConfirm({
+    title: '回退这次导入？',
+    message: `将删除这次导入的 ${snapshot.records.length} 条记录`
+      + `${snapshot.categories.length ? `和 ${snapshot.categories.length} 个新增分类` : ''}。\n`
+      + '其他手动添加的记录不会受影响。回退后 6 秒内可以撤销。',
+    confirmText: '回退',
+    danger: true,
+  });
+  if (!yes) return;
+  try {
+    await dbDeleteCsvBatchIds(snapshot.records.map((row) => row.id), snapshot.categories.map((cat) => cat.id));
+    updateCsvImportHistory(batch.id, { undone: true });
+    await refreshAfterCsvImport();
+    showUndo(`已回退 ${snapshot.records.length} 条导入记录`, async () => {
+      await dbRestoreCsvBatchSnapshot(snapshot);
+      updateCsvImportHistory(batch.id, { undone: false });
+      await refreshAfterCsvImport();
+    }, { duration: 6000 });
+  } catch (err) {
+    console.error('回退导入失败', err);
+    showToast('回退失败：' + errDetail(err), 'error', { duration: 6000 });
+  }
+}
+
+async function startLegacyCsvRollback(file) {
+  try {
+    const text = await decodeCsvFileText(file);
+    const parsed = Core.parseCsvText(text);
+    if (parsed.header.length < 2 || !parsed.rows.length) {
+      showToast('这个文件没有可用的 CSV 数据', 'warning', { duration: 4500 });
+      return;
+    }
+    const mapping = Core.guessCsvMapping(parsed.header, parsed.rows);
+    const categories = await dbGetAll('categories');
+    const plan = Core.buildCsvImportPlan({
+      header: parsed.header,
+      rows: parsed.rows,
+      mapping,
+      existingCategories: categories,
+      existingRecords: [],
+      dataRowOffset: parsed.headerRowIndex + 2,
+    });
+    if (!plan.records.length) {
+      showToast('没有从文件中解析出可匹配的记录', 'warning', { duration: 5000 });
+      return;
+    }
+    const allRecords = await dbGetAll('records');
+    const buckets = new Map();
+    allRecords.forEach((record) => {
+      const fp = Core.csvRecordFingerprint(record);
+      if (!buckets.has(fp)) buckets.set(fp, []);
+      buckets.get(fp).push(record);
+    });
+    const matched = [];
+    let missing = 0;
+    plan.records.forEach((record) => {
+      const queue = buckets.get(Core.csvRecordFingerprint(record));
+      if (queue && queue.length) matched.push(queue.shift());
+      else missing += 1;
+    });
+    if (!matched.length) {
+      showToast('当前数据里没有找到与原文件完全一致的记录', 'info', { duration: 5000 });
+      return;
+    }
+    const matchedIds = new Set(matched.map((row) => row.id));
+    const remaining = allRecords.filter((row) => !matchedIds.has(row.id));
+    const fileCategories = new Set(plan.records.map((record) => record.category));
+    const likelyNewCats = categories.filter((cat) => cat && !cat.parent
+      && fileCategories.has(cat.name)
+      && Number.isFinite(Number(cat.order)) && !Number.isInteger(Number(cat.order))
+      && !remaining.some((row) => row.category === cat.name));
+    const yes = await appConfirm({
+      title: '回退旧版导入？',
+      message: `在原文件中匹配到 ${matched.length} 条当前记录`
+        + `${missing ? `（另有 ${missing} 条未匹配到）` : ''}`
+        + `${likelyNewCats.length ? `，以及 ${likelyNewCats.length} 个疑似导入时新建的空分类` : ''}。\n\n`
+        + '回退会删除匹配到的记录；如果有原本就相同的记录，也会一起选中。完成后 6 秒内可撤销。',
+      confirmText: '回退',
+      danger: true,
+    });
+    if (!yes) return;
+    const snapshot = { records: matched, categories: likelyNewCats };
+    await dbDeleteCsvBatchIds(matched.map((row) => row.id), likelyNewCats.map((cat) => cat.id));
+    await refreshAfterCsvImport();
+    showUndo(`已回退旧版导入 ${matched.length} 条`, async () => {
+      await dbRestoreCsvBatchSnapshot(snapshot);
+      await refreshAfterCsvImport();
+    }, { duration: 6000 });
+  } catch (err) {
+    console.error('旧版导入回退失败', err);
+    showToast('旧版导入回退失败：' + errDetail(err), 'error', { duration: 6000 });
+  }
 }
 
 async function refreshAfterCsvImport() {
@@ -7502,6 +7807,16 @@ async function confirmCsvImport() {
     return;
   }
   st.busy = false;
+  const historyBatch = {
+    id: `csv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: Date.now(),
+    fileName: st.fileName,
+    recordIds: result.recordIds || [],
+    recordCount: plan.insertCount,
+    addedCategories: result.createdCategories || [],
+    undone: false,
+  };
+  addCsvImportHistory(historyBatch);
   closeCsvImportModal(true);
   try {
     await refreshAfterCsvImport();
@@ -7514,6 +7829,7 @@ async function confirmCsvImport() {
   if (plan.duplicateCount) parts.push(`跳过 ${plan.duplicateCount} 条重复`);
   showUndo(parts.join('，'), async () => {
     await dbUndoCsvImport(result);
+    updateCsvImportHistory(historyBatch.id, { undone: true });
     await refreshAfterCsvImport();
   }, { duration: 6000 });
 }
@@ -7528,6 +7844,7 @@ async function renderMine() {
     `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
   syncBackupSafetyUI(bills, notes);
   syncBudgetMineSummary(await getMonthlyBudget());
+  syncCsvImportHistoryUI();
 }
 
 // 分类管理在本页展开 / 收起（不做二级页，省得还要从左上角返回）
@@ -7650,11 +7967,6 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
       else if (name.endsWith('.csv') || mime.includes('csv')) await startCsvImport(file);
       else showToast('请选择备份 .json 或其他 App 的 .csv 文件', 'warning', { duration: 4500 });
     });
-    $('#csv-import-recognized').addEventListener('click', (e) => {
-      const button = e.target.closest('[data-csv-pick]');
-      if (!button || !csvImportState) return;
-      openCsvPickSheet(button.dataset.csvPick, button.dataset.csvTypeRaw || '');
-    });
     $('#csv-pick-list').addEventListener('click', (e) => {
       const button = e.target.closest('[data-csv-pick-value]');
       if (!button || !csvPickState) return;
@@ -7667,7 +7979,32 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     $('#csv-import-cancel').addEventListener('click', () => closeCsvImportModal());
     $('#csv-import-confirm').addEventListener('click', confirmCsvImport);
     $('#csv-import-modal').addEventListener('click', (e) => {
+      const button = e.target.closest('[data-csv-pick]');
+      if (button && csvImportState) {
+        openCsvPickSheet(button.dataset.csvPick, button.dataset.csvTypeRaw || '');
+        return;
+      }
       if (e.target === $('#csv-import-modal')) closeCsvImportModal();
+    });
+    $('#csv-history-btn').addEventListener('click', openCsvHistorySheet);
+    $('#csv-history-close').addEventListener('click', closeCsvHistorySheet);
+    $('#csv-history-sheet').addEventListener('click', (e) => {
+      if (e.target === $('#csv-history-sheet')) closeCsvHistorySheet();
+    });
+    $('#csv-history-list').addEventListener('click', (e) => {
+      const button = e.target.closest('[data-csv-history-rollback]');
+      if (!button) return;
+      rollbackCsvHistoryBatch(button.dataset.csvHistoryRollback)
+        .catch((err) => showToast('回退失败：' + errDetail(err), 'error', { duration: 6000 }));
+    });
+    $('#csv-legacy-rollback-btn').addEventListener('click', () => {
+      closeCsvHistorySheet();
+      $('#csv-rollback-file').click();
+    });
+    $('#csv-rollback-file').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (file) await startLegacyCsvRollback(file);
     });
 
     // 「我的」页：提醒
