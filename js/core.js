@@ -332,6 +332,17 @@
     return (rows || []).filter((row) => recordBookId(row) === target);
   }
 
+  function bookBalances(records, bookIds) {
+    const map = new Map((bookIds || []).map((id) => [normalizeBookId(id), 0]));
+    (records || []).forEach((row) => {
+      const id = recordBookId(row);
+      const amount = Number(row && row.amount) || 0;
+      const delta = row && row.kind === 'income' ? amount : -amount;
+      map.set(id, (map.get(id) || 0) + delta);
+    });
+    return map;
+  }
+
   // 现有 monthly 预算留给默认账本，其他账本使用独立键，旧数据无需迁移。
   function budgetIdForBook(bookId) {
     const id = normalizeBookId(bookId);
@@ -1324,6 +1335,7 @@
     normalizeBookId,
     recordBookId,
     filterBookEntries,
+    bookBalances,
     budgetIdForBook,
     categoryRecordCounts,
     subcategoryCandidate,

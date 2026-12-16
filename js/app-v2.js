@@ -205,6 +205,7 @@ function groupIndexOfIcon(icon) {
 // 运行时分类数据（从数据库加载）
 let CATEGORIES = [];
 let BOOKS = [];
+let BOOK_BALANCES = new Map();
 
 const DEFAULT_BOOK_NAME = '日常账本';
 const BOOK_CURRENT_KEY = 'current-book-id';
@@ -266,6 +267,19 @@ function bookEntries(rows, bookId = state.currentBookId) {
   return Core.filterBookEntries(rows, bookId);
 }
 
+function formatBookBalance(value) {
+  const amount = Number(value) || 0;
+  return `${amount < 0 ? '-' : ''}¥${fmtAmount(Math.abs(amount))}`;
+}
+
+function updateBookBalances(records) {
+  BOOK_BALANCES = Core.bookBalances(records, BOOKS.map((book) => book.id));
+  renderBookManageList();
+  const sheet = $('#book-sheet');
+  if (sheet && !sheet.classList.contains('hidden')) renderBookSheet();
+  return BOOK_BALANCES;
+}
+
 async function loadBooks() {
   let raw = [];
   try {
@@ -302,6 +316,8 @@ function renderBookManageList() {
   if (!box) return;
   box.innerHTML = BOOKS.map((book) => {
     const active = book.id === state.currentBookId;
+    const balance = formatBookBalance(BOOK_BALANCES.get(book.id) || 0);
+    const status = active ? '当前账本' : (book.id === Core.DEFAULT_BOOK_ID ? '默认账本' : '');
     const actions = `
       <button type="button" class="icon-btn" data-book-action="rename" data-book-id="${escapeHtml(book.id)}"
         aria-label="重命名${escapeHtml(book.name)}" title="重命名">${SVG_EDIT}</button>
@@ -313,7 +329,7 @@ function renderBookManageList() {
         <span class="book-manage-dot" aria-hidden="true"></span>
         <span class="book-manage-copy">
           <b>${escapeHtml(book.name)}</b>
-          <small>${active ? '当前账本' : (book.id === Core.DEFAULT_BOOK_ID ? '默认账本' : '点击切换')}</small>
+          <small>${status ? `${status} · ` : ''}当前余额 ${escapeHtml(balance)}</small>
         </span>
       </button>
       <div class="book-manage-actions">${actions}</div>
@@ -937,12 +953,14 @@ function renderBookSheet() {
   const selectedId = bookPickerValue();
   list.innerHTML = BOOKS.map((book) => {
     const selected = book.id === selectedId;
+    const balance = formatBookBalance(BOOK_BALANCES.get(book.id) || 0);
+    const prefix = book.id === Core.DEFAULT_BOOK_ID ? '默认账本 · ' : '';
     return `<button type="button" class="book-sheet-option${selected ? ' selected' : ''}"
       data-book-pick-id="${escapeHtml(book.id)}">
       <span class="book-sheet-option-icon" aria-hidden="true">📒</span>
       <span class="book-sheet-option-copy">
         <b>${escapeHtml(book.name)}</b>
-        <small>${book.id === Core.DEFAULT_BOOK_ID ? '默认账本' : '独立分类预算、明细和统计'}</small>
+        <small>${prefix}当前余额 ${escapeHtml(balance)}</small>
       </span>
       ${selected ? '<span class="book-sheet-check" aria-hidden="true">✓</span>' : ''}
     </button>`;
@@ -3294,6 +3312,7 @@ async function renderDetail() {
   const [billsAll, notesAll] = await Promise.all([
     dbGetAll('records'), dbGetAll('notes'),
   ]);
+  updateBookBalances(billsAll);
   const bills = bookEntries(billsAll, state.currentBookId);
   const notes = bookEntries(notesAll, state.currentBookId);
   detailDataCache.bills = bills;
@@ -5897,9 +5916,12 @@ function ensureStatsPanes() {
     pane.innerHTML = `
       <div class="stat-card">
         <div class="stat-book-scope">
-          <span aria-hidden="true">📒</span>
-          <span>当前账本</span>
-          <b data-book-current-label>日常账本</b>
+          <div class="stat-book-scope-name">
+            <span aria-hidden="true">📒</span>
+            <span>当前账本</span>
+            <b data-book-current-label>日常账本</b>
+          </div>
+          <span class="stat-book-balance">当前余额 <strong class="stat-book-balance-value">¥0</strong></span>
         </div>
         <div class="stat-summary">
           <div class="stat-item">
@@ -6009,9 +6031,11 @@ function moveStatsCarousel(dx, dragState) {
   setSwitchIndicator(document.querySelector('.stats-range-bar .sort-switch'), idx - move / step, false);
 }
 
-function renderStatsPane(range, records, budget) {
+function renderStatsPane(range, records, budget, bookBalance = 0) {
   const pane = statsPaneFor(range);
   if (!pane) return;
+  const balanceEl = pane.querySelector('.stat-book-balance-value');
+  if (balanceEl) balanceEl.textContent = formatBookBalance(bookBalance);
   const customRange = range === 'day'
     ? { from: state.statsDay, to: state.statsEndDay || state.statsDay }
     : undefined;
@@ -6050,14 +6074,17 @@ async function renderStats() {
   if (state.statsRange === 'day' && !state.statsDay) state.statsRange = 'today';
   if (state.statsRange === 'day' && !state.statsEndDay) state.statsEndDay = state.statsDay;
   const bookId = state.currentBookId;
-  const [records, budget] = await Promise.all([
-    dbGetAll('records').then((rows) => bookEntries(rows, bookId)),
+  const [recordsAll, budget] = await Promise.all([
+    dbGetAll('records'),
     getMonthlyBudget(bookId),
   ]);
+  updateBookBalances(recordsAll);
+  const records = bookEntries(recordsAll, bookId);
+  const bookBalance = BOOK_BALANCES.get(bookId) || 0;
   ensureStatsPanes();
   syncBookSelectors();
-  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, budget));
-  if (state.statsRange === 'day') renderStatsPane('day', records, budget);
+  STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, budget, bookBalance));
+  if (state.statsRange === 'day') renderStatsPane('day', records, budget, bookBalance);
   const activePane = statsPaneFor(state.statsRange);
   const activeHasCats = activePane && !activePane.querySelector('.stat-cats').classList.contains('hidden');
   const pageIp = $('#stats-page-ip');
@@ -8490,6 +8517,7 @@ async function renderMine() {
   const [billsAll, notesAll] = await Promise.all([
     dbGetAll('records'), dbGetAll('notes'),
   ]);
+  updateBookBalances(billsAll);
   const bills = bookEntries(billsAll, state.currentBookId);
   const notes = bookEntries(notesAll, state.currentBookId);
   updateMineCounts(bills.length, notes.length);

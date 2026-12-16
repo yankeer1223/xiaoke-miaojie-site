@@ -3422,21 +3422,42 @@ body.kb-open {
 .stat-book-scope {
   display: flex;
   align-items: center;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   margin: -2px 0 10px;
   color: var(--text-2);
   font-size: var(--fs-11);
   line-height: 1.25;
 }
-.stat-book-scope > span:first-child { font-size: 13px; }
-.stat-book-scope > span:nth-child(2) { opacity: 0.8; }
-.stat-book-scope b {
+.stat-book-scope-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.stat-book-scope-name > span:first-child { font-size: 13px; }
+.stat-book-scope-name > span:nth-child(2) { opacity: 0.8; }
+.stat-book-scope-name b {
   max-width: 180px;
   overflow: hidden;
   color: var(--brand);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.stat-book-balance {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.stat-book-balance strong {
+  color: var(--text);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .stat-budget-inline {
   margin-top: 14px;
@@ -4312,6 +4333,9 @@ body.kb-open {
 .book-manage-copy small {
   color: var(--text-2);
   font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .book-manage-actions {
   display: flex;
@@ -4390,6 +4414,9 @@ body.kb-open {
 .book-sheet-option-copy small {
   color: var(--text-2);
   font-size: var(--fs-11);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .book-sheet-option.selected small {
   color: inherit;
