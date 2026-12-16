@@ -204,6 +204,120 @@ function groupIndexOfIcon(icon) {
 
 // 运行时分类数据（从数据库加载）
 let CATEGORIES = [];
+let BOOKS = [];
+
+const DEFAULT_BOOK_NAME = '日常账本';
+const BOOK_CURRENT_KEY = 'current-book-id';
+
+function defaultBookRow() {
+  return {
+    id: Core.DEFAULT_BOOK_ID,
+    name: DEFAULT_BOOK_NAME,
+    order: 1,
+    createdAt: 0,
+  };
+}
+
+function normalizeBookRow(raw, index = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id == null ? '' : raw.id).trim();
+  if (!id) return null;
+  return {
+    id,
+    name: String(raw.name == null ? '' : raw.name).trim()
+      || (id === Core.DEFAULT_BOOK_ID ? DEFAULT_BOOK_NAME : '未命名账本'),
+    order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : index + 1,
+    createdAt: Math.max(0, Number(raw.createdAt) || 0),
+  };
+}
+
+function normalizeBookRows(raw) {
+  const map = new Map();
+  (Array.isArray(raw) ? raw : []).forEach((row, i) => {
+    const book = normalizeBookRow(row, i);
+    if (book && !map.has(book.id)) map.set(book.id, book);
+  });
+  if (!map.has(Core.DEFAULT_BOOK_ID)) map.set(Core.DEFAULT_BOOK_ID, defaultBookRow());
+  return Array.from(map.values()).sort((a, b) =>
+    (a.order || 0) - (b.order || 0)
+    || (a.createdAt || 0) - (b.createdAt || 0)
+    || a.name.localeCompare(b.name, 'zh'));
+}
+
+function currentBook() {
+  return BOOKS.find((b) => b.id === state.currentBookId)
+    || BOOKS.find((b) => b.id === Core.DEFAULT_BOOK_ID)
+    || BOOKS[0]
+    || defaultBookRow();
+}
+
+function bookById(id) {
+  const wanted = String(id == null ? '' : id).trim();
+  if (!wanted) return null;
+  return BOOKS.find((b) => b.id === wanted) || null;
+}
+
+function bookNameById(id) {
+  const book = bookById(id);
+  return book ? book.name : currentBook().name;
+}
+
+function bookEntries(rows, bookId = state.currentBookId) {
+  return Core.filterBookEntries(rows, bookId);
+}
+
+async function loadBooks() {
+  let raw = [];
+  try {
+    raw = await dbGetAll('books');
+  } catch (e) {
+    console.error('加载账本失败', e);
+  }
+  let rows = normalizeBookRows(raw);
+  if (!Array.isArray(raw) || !raw.some((row) => row && row.id === Core.DEFAULT_BOOK_ID)) {
+    const seed = defaultBookRow();
+    await dbPut('books', seed);
+    rows = normalizeBookRows([...rows, seed]);
+  }
+  BOOKS = rows;
+  const wanted = Core.normalizeBookId(state.currentBookId || prefs.getValue(BOOK_CURRENT_KEY, Core.DEFAULT_BOOK_ID));
+  state.currentBookId = BOOKS.some((b) => b.id === wanted) ? wanted : Core.DEFAULT_BOOK_ID;
+  prefs.setValue(BOOK_CURRENT_KEY, state.currentBookId);
+  syncBookSelectors();
+  return BOOKS;
+}
+
+function syncBookSelectors() {
+  const book = currentBook();
+  document.querySelectorAll('[data-book-current-label]').forEach((el) => {
+    el.textContent = book.name;
+  });
+  renderBookManageList();
+}
+
+function renderBookManageList() {
+  const box = $('#book-manage-list');
+  if (!box) return;
+  box.innerHTML = BOOKS.map((book) => {
+    const active = book.id === state.currentBookId;
+    const actions = `
+      <button type="button" class="icon-btn" data-book-action="rename" data-book-id="${escapeHtml(book.id)}"
+        aria-label="重命名${escapeHtml(book.name)}" title="重命名">${SVG_EDIT}</button>
+      ${book.id === Core.DEFAULT_BOOK_ID ? '' : `
+      <button type="button" class="icon-btn danger" data-book-action="delete" data-book-id="${escapeHtml(book.id)}"
+        aria-label="删除${escapeHtml(book.name)}" title="删除">${SVG_TRASH}</button>`}`;
+    return `<div class="book-manage-row${active ? ' active' : ''}" data-book-id="${escapeHtml(book.id)}">
+      <button type="button" class="book-manage-main" data-book-action="select" data-book-id="${escapeHtml(book.id)}">
+        <span class="book-manage-dot" aria-hidden="true"></span>
+        <span class="book-manage-copy">
+          <b>${escapeHtml(book.name)}</b>
+          <small>${active ? '当前账本' : (book.id === Core.DEFAULT_BOOK_ID ? '默认账本' : '点击切换')}</small>
+        </span>
+      </button>
+      <div class="book-manage-actions">${actions}</div>
+    </div>`;
+  }).join('');
+}
 
 // 按类型取分类：'expense' 记账 / 'note' 顺手记
 function catsOfType(type) {
@@ -393,7 +507,7 @@ async function unlearnKeyword(learned) {
 // pending 是旧版「待分类」用的表。概念取消了，表留着不动——
 // 删表要升版本，而版本升级事务一旦卡住就是"页面全空"，代价太大。启动时会把里面的条目并进 records。
 const DB_NAME = 'xiaoke-miaojia';
-const STORES = ['records', 'notes', 'pending', 'categories', 'budgets'];
+const STORES = ['records', 'notes', 'pending', 'categories', 'budgets', 'books'];
 
 /* 打开数据库。
  *
@@ -529,6 +643,52 @@ function dbClear(store) {
   }));
 }
 
+function dbMoveBookAndDelete(bookId, targetId) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(['books', 'records', 'notes'], 'readwrite');
+    const books = t.objectStore('books');
+    const records = t.objectStore('records');
+    const notes = t.objectStore('notes');
+    const recordReq = records.getAll();
+    const noteReq = notes.getAll();
+    let recordRows = null;
+    let noteRows = null;
+    const apply = () => {
+      if (!recordRows || !noteRows) return;
+      recordRows.forEach((row) => {
+        if (Core.recordBookId(row) === bookId) records.put({ ...row, bookId: targetId });
+      });
+      noteRows.forEach((row) => {
+        if (Core.recordBookId(row) === bookId) notes.put({ ...row, bookId: targetId });
+      });
+      books.delete(bookId);
+    };
+    recordReq.onsuccess = () => { recordRows = recordReq.result || []; apply(); };
+    noteReq.onsuccess = () => { noteRows = noteReq.result || []; apply(); };
+    t.oncomplete = () => {
+      noteBackupMutation('books');
+      resolve();
+    };
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+
+function dbRestoreBookSnapshot(book, recordRows, noteRows) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(['books', 'records', 'notes'], 'readwrite');
+    t.objectStore('books').put(book);
+    (recordRows || []).forEach((row) => t.objectStore('records').put(row));
+    (noteRows || []).forEach((row) => t.objectStore('notes').put(row));
+    t.oncomplete = () => {
+      noteBackupMutation('books');
+      resolve();
+    };
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+
 // 分类初始化 / 升级：读和写放在同一个事务里
 // 1) 空库：写入记账 + 顺手记两套默认分类
 // 2) 老数据：把没有 type 的分类标成记账类，并补上顺手记默认分类
@@ -616,6 +776,12 @@ const initialDetailTypeValue = initialDetailType();
 const initialDetailFilter = DETAIL_FILTER_DEFAULTS[initialDetailTypeValue];
 
 const state = {
+  currentBookId: prefs.getValue(BOOK_CURRENT_KEY, Core.DEFAULT_BOOK_ID),
+  cardBookId: null,
+  editingBookId: Core.DEFAULT_BOOK_ID,
+  bookPickerContext: 'global',
+  bookModalEditingId: null,
+  bookModalContext: 'mine',
   selectedCat: null, // 记账卡当前选中的分类
   selectedSubcat: '', // 记录卡当前选中的二级分类（空 = 不选）
   companionMood: 'idle', // 记录页小可猫当前表情
@@ -702,6 +868,287 @@ function loadStoredDetailFilter(type) {
   state.detailSearch = '';
 }
 
+let bookDeleteDraft = null;
+
+async function refreshBookDependentViews() {
+  const active = document.querySelector('.page.active');
+  const pageId = active && active.id;
+  if (pageId === 'page-detail') await renderDetail();
+  else if (pageId === 'page-stats') {
+    await renderStats();
+    const [billsAll, notesAll] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+    const bills = bookEntries(billsAll);
+    const notes = bookEntries(notesAll);
+    updateRecordCompanion(bills, notes);
+    updateMineCounts(bills.length, notes.length);
+  }
+  else if (pageId === 'page-mine') await renderMine();
+  else {
+    const [billsAll, notesAll] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+    const bills = bookEntries(billsAll);
+    const notes = bookEntries(notesAll);
+    updateRecordCompanion(bills, notes);
+    updateMineCounts(bills.length, notes.length);
+  }
+}
+
+async function setCurrentBook(bookId) {
+  const next = Core.normalizeBookId(bookId);
+  if (!BOOKS.some((book) => book.id === next)) {
+    showToast('这个账本不存在了，已切回日常账本', 'warning');
+    return false;
+  }
+  state.currentBookId = next;
+  prefs.setValue(BOOK_CURRENT_KEY, next);
+  if (state.cardKind) {
+    state.cardBookId = next;
+    syncCardBookRow();
+  }
+  syncBookSelectors();
+  await refreshBookDependentViews();
+  return true;
+}
+
+function bookPickerValue() {
+  if (state.bookPickerContext === 'card') return state.cardBookId || state.currentBookId;
+  if (state.bookPickerContext === 'edit') return state.editingBookId || state.currentBookId;
+  return state.currentBookId;
+}
+
+function renderBookSheet() {
+  const list = $('#book-sheet-list');
+  if (!list) return;
+  const selectedId = bookPickerValue();
+  list.innerHTML = BOOKS.map((book) => {
+    const selected = book.id === selectedId;
+    return `<button type="button" class="book-sheet-option${selected ? ' selected' : ''}"
+      data-book-pick-id="${escapeHtml(book.id)}">
+      <span class="book-sheet-option-icon" aria-hidden="true">📒</span>
+      <span class="book-sheet-option-copy">
+        <b>${escapeHtml(book.name)}</b>
+        <small>${book.id === Core.DEFAULT_BOOK_ID ? '默认账本' : '独立分类预算、明细和统计'}</small>
+      </span>
+      ${selected ? '<span class="book-sheet-check" aria-hidden="true">✓</span>' : ''}
+    </button>`;
+  }).join('');
+}
+
+function openBookSheet(context = 'global') {
+  state.bookPickerContext = ['global', 'card', 'edit'].includes(context) ? context : 'global';
+  const title = $('#book-sheet-title');
+  if (title) {
+    title.textContent = state.bookPickerContext === 'card'
+      ? '这笔记到哪个账本'
+      : (state.bookPickerContext === 'edit' ? '选择归属账本' : '切换账本');
+  }
+  renderBookSheet();
+  $('#book-sheet').classList.remove('hidden');
+}
+
+function closeBookSheet() {
+  const sheet = $('#book-sheet');
+  if (sheet) sheet.classList.add('hidden');
+}
+
+async function chooseBookFromSheet(bookId) {
+  const next = Core.normalizeBookId(bookId);
+  if (!BOOKS.some((book) => book.id === next)) return;
+  if (state.bookPickerContext === 'card') {
+    state.cardBookId = next;
+    syncCardBookRow();
+    const cat = topCatsOfType('expense').find((c) => c.name === state.selectedCat);
+    prepareBudgetPreview(cat, state.cardKind).catch(() => {});
+    closeBookSheet();
+    return;
+  }
+  if (state.bookPickerContext === 'edit') {
+    state.editingBookId = next;
+    syncEditBookRows();
+    closeBookSheet();
+    return;
+  }
+  closeBookSheet();
+  await setCurrentBook(next);
+}
+
+function openBookModal(bookId = null, context = 'mine') {
+  const book = bookId ? bookById(bookId) : null;
+  state.bookModalEditingId = book ? book.id : null;
+  state.bookModalContext = context || 'mine';
+  $('#book-modal-title').textContent = book ? '重命名账本' : '新增账本';
+  $('#book-name-input').value = book ? book.name : '';
+  closeBookSheet();
+  $('#book-modal').classList.remove('hidden');
+  focusIfDesktop($('#book-name-input'));
+}
+
+function closeBookModal() {
+  $('#book-modal').classList.add('hidden');
+  state.bookModalEditingId = null;
+  state.bookModalContext = 'mine';
+}
+
+async function saveBookFromModal() {
+  const input = $('#book-name-input');
+  const name = String(input.value || '').trim().replace(/\s+/g, ' ');
+  if (!name) {
+    showToast('请输入账本名称', 'warning');
+    return;
+  }
+  if (name.length > 20) {
+    showToast('账本名称最多 20 个字', 'warning');
+    return;
+  }
+  const editingId = state.bookModalEditingId;
+  const duplicate = BOOKS.find((book) => book.id !== editingId
+    && book.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  if (duplicate) {
+    showToast(`已经有「${duplicate.name}」这个账本了`, 'warning');
+    return;
+  }
+  const context = state.bookModalContext || 'mine';
+  let targetId = editingId;
+  if (editingId) {
+    const old = bookById(editingId);
+    if (!old) { closeBookModal(); return; }
+    await dbPut('books', { ...old, name, updatedAt: Date.now() });
+    await loadBooks();
+    closeBookModal();
+    syncBookSelectors();
+    await refreshBookDependentViews();
+    showUndo(`已重命名为「${name}」`, null, { noUndo: true });
+    return;
+  }
+  targetId = `book-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const next = {
+    id: targetId,
+    name,
+    order: BOOKS.reduce((max, book) => Math.max(max, Number(book.order) || 0), 0) + 1,
+    createdAt: Date.now(),
+  };
+  await dbPut('books', next);
+  await loadBooks();
+  closeBookModal();
+  if (context === 'card') {
+    state.cardBookId = targetId;
+    syncCardBookRow();
+    prepareBudgetPreview(topCatsOfType('expense').find((c) => c.name === state.selectedCat), state.cardKind)
+      .catch(() => {});
+  } else if (context === 'edit') {
+    state.editingBookId = targetId;
+    syncEditBookRows();
+  } else {
+    await setCurrentBook(targetId);
+  }
+  syncBookSelectors();
+  showUndo(`已新增账本「${name}」`, null, { noUndo: true });
+}
+
+function renderBookMoveTargets() {
+  const box = $('#book-move-targets');
+  const message = $('#book-move-message');
+  const confirm = $('#book-move-confirm');
+  if (!box || !message || !confirm || !bookDeleteDraft) return;
+  const draft = bookDeleteDraft;
+  const total = draft.records.length + draft.notes.length;
+  message.textContent = `「${draft.book.name}」里还有 ${total} 条记录（含顺手记）。`
+    + '删除前先选择要把它们移到哪个账本：';
+  box.innerHTML = BOOKS.filter((book) => book.id !== draft.book.id).map((book) => {
+    const selected = draft.targetId === book.id;
+    return `<button type="button" class="book-move-option${selected ? ' selected' : ''}"
+      data-book-move-target="${escapeHtml(book.id)}">
+      <span>📒</span><b>${escapeHtml(book.name)}</b>
+      ${selected ? '<i aria-hidden="true">✓</i>' : ''}
+    </button>`;
+  }).join('');
+  confirm.disabled = !draft.targetId;
+}
+
+function closeBookMoveModal() {
+  $('#book-move-modal').classList.add('hidden');
+  bookDeleteDraft = null;
+}
+
+async function requestDeleteBook(bookId) {
+  const book = bookById(bookId);
+  if (!book) return;
+  if (book.id === Core.DEFAULT_BOOK_ID) {
+    showToast('默认账本不能删除，可以重命名', 'info');
+    return;
+  }
+  const [recordsAll, notesAll] = await Promise.all([dbGetAll('records'), dbGetAll('notes')]);
+  const records = bookEntries(recordsAll, book.id);
+  const notes = bookEntries(notesAll, book.id);
+  if (!records.length && !notes.length) {
+    const yes = await appConfirm({
+      title: `删除「${book.name}」？`,
+      message: '这个账本里还没有记录，删除后可以在提示条里撤销。',
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!yes) return;
+    const wasCurrent = state.currentBookId === book.id;
+    await dbDelete('books', book.id);
+    await loadBooks();
+    if (wasCurrent) await setCurrentBook(Core.DEFAULT_BOOK_ID);
+    else await refreshBookDependentViews();
+    showUndo(`已删除账本「${book.name}」`, async () => {
+      await dbPut('books', book);
+      await loadBooks();
+      if (wasCurrent) await setCurrentBook(book.id);
+      else await refreshBookDependentViews();
+    });
+    return;
+  }
+  bookDeleteDraft = { book, records, notes, targetId: '' };
+  renderBookMoveTargets();
+  $('#book-move-modal').classList.remove('hidden');
+}
+
+async function confirmDeleteBookWithMove() {
+  const draft = bookDeleteDraft;
+  if (!draft || !draft.targetId) return;
+  const target = bookById(draft.targetId);
+  if (!target) return;
+  const wasCurrent = state.currentBookId === draft.book.id;
+  const movedCount = draft.records.length + draft.notes.length;
+  closeBookMoveModal();
+  try {
+    await dbMoveBookAndDelete(draft.book.id, target.id);
+    await loadBooks();
+    if (wasCurrent) await setCurrentBook(target.id);
+    else await refreshBookDependentViews();
+    showUndo(`已删除「${draft.book.name}」，${movedCount} 条记录移到「${target.name}」`, async () => {
+      await dbRestoreBookSnapshot(draft.book, draft.records, draft.notes);
+      await loadBooks();
+      if (wasCurrent) await setCurrentBook(draft.book.id);
+      else await refreshBookDependentViews();
+    }, { duration: 7000 });
+  } catch (e) {
+    console.error('删除账本失败', e);
+    showToast('删除账本失败：' + (e && e.message ? e.message : '请稍后重试'), 'error', { duration: 5000 });
+  }
+}
+
+function recordBookRowHtml() {
+  return `<button type="button" id="record-book-open" class="record-date-row book-row">
+      <span>归属账本</span>
+      <span class="record-date-value"><b id="record-book-label">${escapeHtml(bookNameById(state.cardBookId || state.currentBookId))}</b><i>›</i></span>
+    </button>`;
+}
+
+function syncCardBookRow() {
+  const label = $('#record-book-label');
+  if (label) label.textContent = bookNameById(state.cardBookId || state.currentBookId);
+}
+
+function syncEditBookRows() {
+  const name = bookNameById(state.editingBookId || state.currentBookId);
+  document.querySelectorAll('[data-edit-book-label]').forEach((el) => {
+    el.textContent = name;
+  });
+}
+
 // 最近一条记录属于哪一类（支出 / 收入 / 顺手记），都没有就默认支出
 function latestEntryType(bills, notes) {
   let newest = { date: 0, kind: 'expense' };
@@ -740,6 +1187,10 @@ cardBox.addEventListener('click', (e) => {
     openRecordDateSheet();
     return;
   }
+  if (e.target.closest('#record-book-open')) {
+    openBookSheet('card');
+    return;
+  }
   if (e.target === cardBox) closeCard();
 });
 const RECORD_GROUP_KINDS = ['expense', 'income', 'note'];
@@ -773,6 +1224,7 @@ function closeCard() {
   state.cardKind = null;
   state.cardShape = null;
   state.selectedCat = null;
+  state.cardBookId = null;
   state.budgetPreviewContext = null;
   state.budgetPreviewToken += 1;
   state.newSubcatCandidate = '';
@@ -989,9 +1441,10 @@ async function prepareBudgetPreview(cat, kind) {
   }
   let budget = null;
   try {
+    const bookId = Core.normalizeBookId(state.cardBookId || state.currentBookId);
     const [budgetDoc, records] = await Promise.all([
-      getMonthlyBudget(),
-      dbGetAll('records'),
+      getMonthlyBudget(bookId),
+      dbGetAll('records').then((rows) => bookEntries(rows, bookId)),
     ]);
     budget = budgetDoc;
     if (token !== state.budgetPreviewToken) return;
@@ -1399,6 +1852,8 @@ function openCard(kind, catName) {
      支出卡和收入卡结构相同（只是文字不同），也算"一样"，就地改字即可。 */
   const reuse = !!prev && (isBill ? prevIsBill : prev === shape);
   if (!prev) resetRecordDate();
+  if (!prev || !bookById(state.cardBookId)) state.cardBookId = state.currentBookId;
+  if (!bookById(state.cardBookId)) state.cardBookId = Core.DEFAULT_BOOK_ID;
   // 卡片本来就开着（换分类）→ 不播入场动画：只有"从没卡片到有卡片"才该滑进来
   cardBox.classList.toggle('no-anim', !!prev);
   state.cardKind = kind;
@@ -1425,6 +1880,7 @@ function openCard(kind, catName) {
   renderCardSubcats(cat);
   syncNewSubcatAction(cat);
   syncRecordDateRow();
+  syncCardBookRow();
   prepareBudgetPreview(cat, kind).catch((err) => console.warn('预算预览读取失败', err));
   state.cardShape = shape;
   syncTagChips();
@@ -1569,6 +2025,7 @@ function renderExpenseCard(cat, kind) {
         <div class="subcat-chips" id="card-subcat-chips"></div>
       </div>
       ${recordDateRowHtml()}
+      ${recordBookRowHtml()}
       <div class="amount-row">
         <span id="amount-view" class="amount-view">0</span>
         <span class="amount-unit">元</span>
@@ -1674,6 +2131,7 @@ function renderNoteCard(cat) {
         <div class="subcat-chips" id="card-subcat-chips"></div>
       </div>
       ${recordDateRowHtml()}
+      ${recordBookRowHtml()}
       ${isPassword ? '' : `
       <div class="field-label">标题（可选）</div>
       <input id="note-title" class="text-input" placeholder="如：买药">`}
@@ -1743,7 +2201,9 @@ function renderNoteCard(cat) {
 
   if (isPassword) {
     bindSecretToggle('#password-value', '#password-toggle');
-    $('#view-passwords').addEventListener('click', openPasswordBook);
+    $('#view-passwords').addEventListener('click', () => {
+      openPasswordBook('', state.cardBookId || state.currentBookId);
+    });
   }
   $('#note-save').addEventListener('click', submitNoteCard);
 }
@@ -1760,7 +2220,14 @@ function bindSecretToggle(inputSel, buttonSel) {
   });
 }
 
-function openPasswordBook(categoryName = '') {
+function openPasswordBook(categoryName = '', bookId = '', skipBookSwitch = false) {
+  const targetBookId = Core.normalizeBookId(bookId || state.currentBookId);
+  if (!skipBookSwitch && targetBookId !== state.currentBookId) {
+    setCurrentBook(targetBookId)
+      .then(() => openPasswordBook(categoryName, targetBookId, true))
+      .catch(() => {});
+    return;
+  }
   const cat = passwordCategory();
   const targetCategory = categoryName || (cat ? cat.name : PASSWORD_CAT_NAME);
   closeCard();
@@ -1842,7 +2309,15 @@ async function submitExpenseCard() {
       ? state.newSubcatCandidate
       : '';
     playDoneFeedback($('#exp-done'));
-    await saveExpenseEntry(amount, remark, state.selectedCat, kind, state.selectedSubcat, newSubcategory);
+    await saveExpenseEntry(
+      amount,
+      remark,
+      state.selectedCat,
+      kind,
+      state.selectedSubcat,
+      newSubcategory,
+      state.cardBookId || state.currentBookId
+    );
   } finally {
     cardSaving = false;
   }
@@ -1851,6 +2326,7 @@ async function submitExpenseCard() {
 async function submitNoteCard() {
   if (cardSaving) return;
   const cat = topCatsOfType('note').find((c) => c.name === state.selectedCat);
+  const bookId = state.cardBookId || state.currentBookId;
   if (isPasswordCategory(cat)) {
     const name = $('#password-name').value.trim();
     const password = $('#password-value').value;
@@ -1858,7 +2334,7 @@ async function submitNoteCard() {
     if (!password) { showToast('请输入实际密码', 'warning'); return; }
     cardSaving = true;
     try {
-      const existing = await findPasswordByName(name, state.selectedCat);
+      const existing = await findPasswordByName(name, state.selectedCat, null, bookId);
       if (existing) {
         const yes = await appConfirm({
           title: '覆盖已有密码？',
@@ -1869,7 +2345,7 @@ async function submitNoteCard() {
         if (!yes) return;
       }
       playDoneFeedback($('#note-save'));
-      await savePasswordEntry(name, password, state.selectedCat, state.selectedSubcat, existing);
+      await savePasswordEntry(name, password, state.selectedCat, state.selectedSubcat, existing, bookId);
     } finally {
       cardSaving = false;
     }
@@ -1898,7 +2374,8 @@ async function submitNoteCard() {
   playDoneFeedback($('#note-save'));
   try {
     await saveNoteEntry(title, state.noteChecklist ? '清单'
-      : (text || (catName === REMIND_CAT_NAME ? REMIND_CAT_NAME : '')), catName, '', remindAt, items, state.selectedSubcat);
+      : (text || (catName === REMIND_CAT_NAME ? REMIND_CAT_NAME : '')), catName, '', remindAt, items,
+    state.selectedSubcat, bookId);
   } finally {
     cardSaving = false;
   }
@@ -1916,9 +2393,16 @@ $('#decision-card').addEventListener('keydown', (e) => {
   else submitNoteCard();
 });
 
-async function saveExpenseEntry(amount, remark, category, kind, subcategory, newSubcategory) {
+async function saveExpenseEntry(amount, remark, category, kind, subcategory, newSubcategory, bookId = state.currentBookId) {
   const k = kind === 'income' ? 'income' : 'expense';
-  const record = { amount, remark, category, kind: k, date: recordDateForSave() };
+  const record = {
+    amount,
+    remark,
+    category,
+    kind: k,
+    date: recordDateForSave(),
+    bookId: Core.normalizeBookId(bookId),
+  };
   if (subcategory) record.subcategory = subcategory;
   hideInfo();
   hideUndo();
@@ -1988,8 +2472,14 @@ async function saveExpenseEntry(amount, remark, category, kind, subcategory, new
   closeCard(); // 回到标签列表，接着记下一笔
 }
 
-async function saveNoteEntry(title, text, category, remark, remindAt, items, subcategory) {
-  const note = { text, category: category || '', remark: remark || '', date: recordDateForSave() };
+async function saveNoteEntry(title, text, category, remark, remindAt, items, subcategory, bookId = state.currentBookId) {
+  const note = {
+    text,
+    category: category || '',
+    remark: remark || '',
+    date: recordDateForSave(),
+    bookId: Core.normalizeBookId(bookId),
+  };
   if (title) note.title = title;
   if (subcategory) note.subcategory = subcategory;
   if (remindAt) note.remindAt = remindAt;
@@ -2011,16 +2501,16 @@ function normalizedPasswordName(value) {
   return String(value || '').trim().toLocaleLowerCase();
 }
 
-async function findPasswordByName(name, category, exceptId = null) {
+async function findPasswordByName(name, category, exceptId = null, bookId = state.currentBookId) {
   const wanted = normalizedPasswordName(name);
   if (!wanted) return null;
-  const rows = await dbGetAll('notes');
+  const rows = bookEntries(await dbGetAll('notes'), bookId);
   return rows.find((n) => n.id !== exceptId
     && (n.category || '') === (category || '')
     && normalizedPasswordName(n.text) === wanted) || null;
 }
 
-async function savePasswordEntry(name, password, category, subcategory, existing) {
+async function savePasswordEntry(name, password, category, subcategory, existing, bookId = state.currentBookId) {
   hideInfo();
   hideUndo();
   const before = existing ? { ...existing } : null;
@@ -2030,6 +2520,7 @@ async function savePasswordEntry(name, password, category, subcategory, existing
     category: category || '',
     password,
     date: recordDateForSave(),
+    bookId: Core.normalizeBookId(bookId),
   };
   delete note.items;
   delete note.remindAt;
@@ -2486,6 +2977,15 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && appDialogResolve) {
     e.preventDefault();
     finishAppDialog(false);
+  } else if (e.key === 'Escape' && !$('#book-sheet').classList.contains('hidden')) {
+    e.preventDefault();
+    closeBookSheet();
+  } else if (e.key === 'Escape' && !$('#book-move-modal').classList.contains('hidden')) {
+    e.preventDefault();
+    closeBookMoveModal();
+  } else if (e.key === 'Escape' && !$('#book-modal').classList.contains('hidden')) {
+    e.preventDefault();
+    closeBookModal();
   } else if (e.key === 'Escape' && !$('#csv-history-sheet').classList.contains('hidden')) {
     e.preventDefault();
     closeCsvHistorySheet();
@@ -2775,9 +3275,11 @@ function renderDetailPane(type, data, range, category, subcategory = '') {
 }
 
 async function renderDetail() {
-  const [bills, notes] = await Promise.all([
+  const [billsAll, notesAll] = await Promise.all([
     dbGetAll('records'), dbGetAll('notes'),
   ]);
+  const bills = bookEntries(billsAll, state.currentBookId);
+  const notes = bookEntries(notesAll, state.currentBookId);
   detailDataCache.bills = bills;
   detailDataCache.notes = notes;
   updateMineCounts(bills.length, notes.length);
@@ -3275,6 +3777,7 @@ async function deleteRecord(record, ask = true) {
 function openEditRecordModal(record) {
   state.editingRecordId = record.id;
   state.editingStore = 'records';
+  state.editingBookId = Core.recordBookId(record);
   state.editingRecordKind = record.kind === 'income' ? 'income' : 'expense';
   state.editingRecordCategory = record.category || '';
   state.editingRecordSubcat = record.subcategory || '';
@@ -3287,6 +3790,7 @@ function openEditRecordModal(record) {
   syncAmountWidth($('#edit-amount'));
   $('#edit-remark').value = record.remark || '';
   renderEditCats();
+  syncEditBookRows();
 
   $('#record-modal').classList.remove('hidden');
   focusIfDesktop($('#edit-amount'));
@@ -3349,6 +3853,7 @@ function closeRecordModal() {
   state.editingRecordKind = 'expense';
   state.editingRecordSubcat = '';
   state.editingStore = null;
+  state.editingBookId = state.currentBookId;
 }
 
 async function handleSaveRecord() {
@@ -3381,6 +3886,7 @@ async function handleSaveRecord() {
     kind,
     subcategory: state.editingRecordSubcat || '',
     date: editedDateForSave(old.date),
+    bookId: Core.normalizeBookId(state.editingBookId || Core.recordBookId(old)),
   };
   const budgetAlertPrep = await prepareBudgetAlertsForRecord(nextRecord, old.id);
   hideUndo();
@@ -3635,6 +4141,7 @@ async function toggleNotePinned(note) {
 
 function openEditNoteModal(note) {
   state.editingNoteId = note.id;
+  state.editingBookId = Core.recordBookId(note);
   state.editingNoteCategory = note.category || defaultNoteCategoryName();
   state.editingNoteSubcat = note.subcategory || '';
   state.editDate = dayKey(note.date || Date.now());
@@ -3649,6 +4156,7 @@ function openEditNoteModal(note) {
   $('#note-edit-remark').value = noteRemarkText(note);
   const isChecklist = state.editingNoteCategory === CHECKLIST_CAT_NAME;
   renderNoteEditCats();
+  syncEditBookRows();
   syncNoteEditItems();
 
   $('#note-modal').classList.remove('hidden');
@@ -3657,8 +4165,10 @@ function openEditNoteModal(note) {
 
 function openEditPasswordModal(note) {
   state.editingPasswordId = note.id;
+  state.editingBookId = Core.recordBookId(note);
   state.editDate = dayKey(note.date || Date.now());
   syncEditDateRows();
+  syncEditBookRows();
   $('#password-edit-name').value = note.text || '';
   $('#password-edit-value').value = note.password || '';
   $('#password-edit-value').type = 'password';
@@ -3670,6 +4180,7 @@ function openEditPasswordModal(note) {
 function closePasswordModal() {
   $('#password-edit-modal').classList.add('hidden');
   state.editingPasswordId = null;
+  state.editingBookId = state.currentBookId;
   $('#password-edit-name').value = '';
   $('#password-edit-value').value = '';
 }
@@ -3682,14 +4193,22 @@ async function handleSavePassword() {
   const rows = await dbGetAll('notes');
   const old = rows.find((n) => n.id === state.editingPasswordId);
   if (!old) { closePasswordModal(); return; }
+  const targetBookId = Core.normalizeBookId(state.editingBookId || Core.recordBookId(old));
   const duplicate = rows.find((n) => n.id !== old.id
+    && Core.recordBookId(n) === targetBookId
     && (n.category || '') === (old.category || '')
     && normalizedPasswordName(n.text) === normalizedPasswordName(name));
   if (duplicate) {
     showToast(`已有同名密码「${name}」，直接编辑那一条即可`, 'warning', { duration: 4500 });
     return;
   }
-  const next = { ...old, text: name, password, date: editedDateForSave(old.date) };
+  const next = {
+    ...old,
+    text: name,
+    password,
+    date: editedDateForSave(old.date),
+    bookId: targetBookId,
+  };
   delete next.tags;
   hideUndo();
   await dbPut('notes', next);
@@ -3793,6 +4312,7 @@ function closeNoteModal() {
   state.editingNoteId = null;
   state.editingNoteCategory = null;
   state.editingNoteSubcat = '';
+  state.editingBookId = state.currentBookId;
 }
 
 async function handleSaveNote() {
@@ -3829,6 +4349,7 @@ async function handleSaveNote() {
     subcategory: state.editingNoteSubcat || '',
     remark: $('#note-edit-remark').value.trim(),
     date: nextDate,
+    bookId: Core.normalizeBookId(state.editingBookId || Core.recordBookId(old)),
   };
   if (title) next.title = title;
   else delete next.title;
@@ -5500,10 +6021,11 @@ function renderStatsPane(range, records, budget) {
 async function renderStats() {
   if (state.statsRange === 'day' && !state.statsDay) state.statsRange = 'today';
   if (state.statsRange === 'day' && !state.statsEndDay) state.statsEndDay = state.statsDay;
-  const [records, budgets] = await Promise.all([
-    dbGetAll('records'), dbGetAll('budgets'),
+  const bookId = state.currentBookId;
+  const [records, budget] = await Promise.all([
+    dbGetAll('records').then((rows) => bookEntries(rows, bookId)),
+    getMonthlyBudget(bookId),
   ]);
-  const budget = normalizeBudget(budgets.find((row) => row && row.id === MONTHLY_BUDGET_ID));
   ensureStatsPanes();
   STATS_RANGE_ORDER.forEach((range) => renderStatsPane(range, records, budget));
   if (state.statsRange === 'day') renderStatsPane('day', records, budget);
@@ -6249,7 +6771,7 @@ function normalizeBudget(raw) {
     .sort((a, b) => a - b);
   if (!total && !categories.length) return null;
   return {
-    id: MONTHLY_BUDGET_ID,
+    id: String(raw.id || MONTHLY_BUDGET_ID),
     total,
     categories,
     reminder: {
@@ -6260,14 +6782,16 @@ function normalizeBudget(raw) {
   };
 }
 
-async function getMonthlyBudget() {
+async function getMonthlyBudget(bookId = state.currentBookId) {
+  const id = Core.budgetIdForBook(bookId);
   const rows = await dbGetAll('budgets');
-  return normalizeBudget(rows.find((row) => row && row.id === MONTHLY_BUDGET_ID));
+  return normalizeBudget(rows.find((row) => row && row.id === id));
 }
 
-async function saveMonthlyBudget(budget) {
-  if (budget) await dbPut('budgets', budget);
-  else await dbDelete('budgets', MONTHLY_BUDGET_ID);
+async function saveMonthlyBudget(budget, bookId = state.currentBookId) {
+  const id = Core.budgetIdForBook(bookId);
+  if (budget) await dbPut('budgets', { ...budget, id });
+  else await dbDelete('budgets', id);
 }
 
 function readBudgetAlertLog() {
@@ -6306,18 +6830,20 @@ function budgetAlertText(label, metric) {
 async function prepareBudgetAlertsForRecord(record, excludeRecordId = null) {
   if (!record || record.kind === 'income' || !(Number(record.amount) > 0)) return null;
   try {
-    const budget = await getMonthlyBudget();
+    const bookId = Core.recordBookId(record);
+    const budget = await getMonthlyBudget(bookId);
     if (!budget || !budget.reminder.enabled || !budget.reminder.nodes.length) return null;
-    const records = (await dbGetAll('records'))
+    const records = bookEntries(await dbGetAll('records'), bookId)
       .filter((row) => excludeRecordId == null || Number(row.id) !== Number(excludeRecordId));
     const progress = Core.monthlyBudgetProgress(records, CATEGORIES, budget, record.date);
     const monthKey = progress.window.key;
+    const keyPrefix = bookId === Core.DEFAULT_BOOK_ID ? '' : `${bookId}|`;
     const existing = new Set(readBudgetAlertLog());
     const crossings = [];
     if (progress.total) {
       const after = progress.total.spent + record.amount;
       const node = Core.crossedBudgetNode(progress.total.spent, after, budget.total, budget.reminder.nodes);
-      const key = `${monthKey}|total|${node}`;
+      const key = `${keyPrefix}${monthKey}|total|${node}`;
       if (node && !existing.has(key)) {
         crossings.push({
           key,
@@ -6333,7 +6859,7 @@ async function prepareBudgetAlertsForRecord(record, excludeRecordId = null) {
     if (catBudget) {
       const after = catBudget.spent + record.amount;
       const node = Core.crossedBudgetNode(catBudget.spent, after, catBudget.budget, budget.reminder.nodes);
-      const key = `${monthKey}|category:${cat.id}|${node}`;
+      const key = `${keyPrefix}${monthKey}|category:${cat.id}|${node}`;
       if (node && !existing.has(key)) {
         crossings.push({
           key,
@@ -6496,9 +7022,10 @@ function renderBudgetCategoryInputs() {
 }
 
 async function openBudgetModal() {
+  const bookId = state.currentBookId;
   const [budget, records] = await Promise.all([
-    getMonthlyBudget(),
-    dbGetAll('records'),
+    getMonthlyBudget(bookId),
+    dbGetAll('records').then((rows) => bookEntries(rows, bookId)),
   ]);
   const history = Core.budgetHistoryAverages(records, CATEGORIES, Date.now(), 3);
   const historyByCategory = new Map(history.categories.map((row) => [row.categoryId, row.average]));
@@ -6518,6 +7045,7 @@ async function openBudgetModal() {
     },
   };
   $('#budget-total-input').value = budgetDraft.total;
+  $('#budget-modal .modal-title').textContent = `每月预算 · ${currentBook().name}`;
   $('#budget-node-input').value = '';
   syncBudgetHistoryHint();
   renderBudgetCategoryInputs();
@@ -6559,21 +7087,22 @@ async function saveBudgetSettings() {
     showToast('开启预算提醒后，请至少添加一个提醒节点', 'warning');
     return;
   }
-  const before = await getMonthlyBudget();
+  const bookId = state.currentBookId;
+  const before = await getMonthlyBudget(bookId);
   const next = normalizeBudget({
-    id: MONTHLY_BUDGET_ID,
+    id: Core.budgetIdForBook(bookId),
     total: totalRead.value,
     categories,
     reminder: { enabled: reminderEnabled, nodes },
     updatedAt: Date.now(),
   });
-  await saveMonthlyBudget(next);
+  await saveMonthlyBudget(next, bookId);
   writeBudgetAlertLog([]);
   closeBudgetModal();
   await renderMine();
   if ($('#page-stats').classList.contains('active')) await renderStats();
   showUndo(next ? '已保存每月预算' : '已清除每月预算', async () => {
-    await saveMonthlyBudget(before);
+    await saveMonthlyBudget(before, bookId);
     writeBudgetAlertLog([]);
     await renderMine();
     if ($('#page-stats').classList.contains('active')) await renderStats();
@@ -6607,7 +7136,7 @@ function addBudgetNodeFromInput() {
  * 清缓存、换设备、卸载都会没。导出就是一个能存到别处的 JSON 文件。
  */
 const BACKUP_APP = 'xiaoke-miaojia';
-const BACKUP_VERSION = 2;
+const BACKUP_VERSION = 3;
 const BACKUP_META_KEY = 'miaojia-backup-meta-v1';
 let backupReminderTimer = 0;
 
@@ -6646,7 +7175,8 @@ function writeBackupMeta(meta) {
 }
 
 function isBackupTrackedStore(store) {
-  return store === 'records' || store === 'notes' || store === 'categories' || store === 'budgets';
+  return store === 'records' || store === 'notes' || store === 'categories'
+    || store === 'budgets' || store === 'books';
 }
 
 function noteBackupMutation(store) {
@@ -6757,10 +7287,20 @@ function backupStamp() {
 
 // 把全部数据表读出来打包。diag.html 也复用这段逻辑，所以放在能独立调用的地方
 async function collectBackup() {
-  const [records, notes, pending, categories, budgets] = await Promise.all([
+  const [recordsRaw, notesRaw, pendingRaw, categories, budgets, booksRaw] = await Promise.all([
     dbGetAll('records'), dbGetAll('notes'), dbGetAll('pending'), dbGetAll('categories'),
-    dbGetAll('budgets'),
+    dbGetAll('budgets'), dbGetAll('books'),
   ]);
+  const books = normalizeBookRows(booksRaw);
+  const bookIds = new Set(books.map((book) => book.id));
+  const withBook = (row) => {
+    const id = Core.recordBookId(row);
+    if (bookIds.has(id)) return row.bookId ? row : { ...row, bookId: id };
+    return { ...row, bookId: Core.DEFAULT_BOOK_ID };
+  };
+  const records = recordsRaw.map(withBook);
+  const notes = notesRaw.map(withBook);
+  const pending = pendingRaw.map(withBook);
   return {
     app: BACKUP_APP,
     version: BACKUP_VERSION,
@@ -6771,8 +7311,9 @@ async function collectBackup() {
       pending: pending.length,
       categories: categories.length,
       budgets: budgets.length,
+      books: books.length,
     },
-    data: { records, notes, pending, categories, budgets },
+    data: { records, notes, pending, categories, budgets, books },
   };
 }
 
@@ -6913,6 +7454,25 @@ async function exportBackup() {
   }
 }
 
+function normalizeIncomingBackupData(data) {
+  const books = normalizeBookRows(data && data.books);
+  const ids = new Set(books.map((book) => book.id));
+  const withBook = (row) => {
+    const id = Core.recordBookId(row);
+    return ids.has(id)
+      ? { ...row, bookId: id }
+      : { ...row, bookId: Core.DEFAULT_BOOK_ID };
+  };
+  return {
+    books,
+    records: (data.records || []).map(withBook),
+    notes: (data.notes || []).map(withBook),
+    pending: (data.pending || []).map(withBook),
+    categories: data.categories || [],
+    budgets: data.budgets || [],
+  };
+}
+
 // 导入：先确认，再整表覆盖；覆盖前把现在的数据留在内存里，出错了能退回去
 async function importBackup(file) {
   let payload;
@@ -6928,13 +7488,13 @@ async function importBackup(file) {
     return;
   }
 
-  const n = (a) => (Array.isArray(a) ? a.length : 0);
+  const incoming = normalizeIncomingBackupData(data);
   // 老备份里可能还带 pending（旧版的「待分类」），导入后会并进记账，所以计在一起
-  const fileBills = n(data.records) + n(data.pending);
+  const fileBills = incoming.records.length + incoming.pending.length;
   const nowBills = (await dbGetAll('records')).length + (await dbGetAll('pending')).length;
   const yes = await appConfirm({
     title: '导入并覆盖当前数据？',
-    message: `文件里：记账 ${fileBills} 条、顺手记 ${n(data.notes)} 条、分类 ${n(data.categories)} 个\n`
+    message: `文件里：记账 ${fileBills} 条、顺手记 ${incoming.notes.length} 条、分类 ${incoming.categories.length} 个、账本 ${incoming.books.length} 个\n`
       + `现在有：记账 ${nowBills} 条、顺手记 ${(await dbGetAll('notes')).length} 条\n\n`
       + '导入会覆盖当前所有内容；完成后 3 秒内可以撤销。',
     confirmText: '导入',
@@ -6948,18 +7508,20 @@ async function importBackup(file) {
   const historyBefore = readCsvImportHistory();
 
   try {
-    const stores = ['records', 'notes', 'pending', 'categories', 'budgets'];
+    const stores = ['records', 'notes', 'pending', 'categories', 'budgets', 'books'];
     const rowsOf = {
-      records: data.records,
-      notes: data.notes || [],
-      pending: data.pending || [],
-      categories: data.categories,
-      budgets: data.budgets || [],
+      records: incoming.records,
+      notes: incoming.notes,
+      pending: incoming.pending,
+      categories: incoming.categories,
+      budgets: incoming.budgets,
+      books: incoming.books,
     };
     for (const store of stores) {
       await dbClear(store);
       for (const row of rowsOf[store]) await dbAdd(store, row);
     }
+    await loadBooks();
     await loadCategories();
     await foldPendingIntoRecords();
     await renderDetail();
@@ -6984,17 +7546,20 @@ async function importBackup(file) {
 
 // 把一份备份写回去（导入的撤销也走这里）
 async function restoreBackup(payload) {
-  const d = payload.data;
+  const d = normalizeIncomingBackupData(payload.data);
   await dbClear('records');
   await dbClear('notes');
   await dbClear('pending');
   await dbClear('categories');
   await dbClear('budgets');
+  await dbClear('books');
   for (const row of d.records) await dbAdd('records', row);
-  for (const row of (d.notes || [])) await dbAdd('notes', row);
-  for (const row of (d.pending || [])) await dbAdd('pending', row);
+  for (const row of d.notes) await dbAdd('notes', row);
+  for (const row of d.pending) await dbAdd('pending', row);
   for (const row of d.categories) await dbAdd('categories', row);
-  for (const row of (d.budgets || [])) await dbAdd('budgets', row);
+  for (const row of d.budgets) await dbAdd('budgets', row);
+  for (const row of d.books) await dbAdd('books', row);
+  await loadBooks();
   await loadCategories();
   await foldPendingIntoRecords();
   await renderDetail();
@@ -7255,12 +7820,13 @@ function applyCsvPickValue(kind, rawValue, value) {
 function refreshCsvImportPlan() {
   if (!csvImportState) return;
   const { parsed, mapping } = csvImportState;
+  const targetBookId = csvImportState.bookId || state.currentBookId;
   csvImportState.plan = Core.buildCsvImportPlan({
     header: parsed.header,
     rows: parsed.rows,
     mapping,
     existingCategories: CATEGORIES,
-    existingRecords: csvImportState.existingRecords,
+    existingRecords: bookEntries(csvImportState.existingRecords, targetBookId),
     dataRowOffset: parsed.headerRowIndex + 2,
   });
   renderCsvImportModal();
@@ -7436,7 +8002,8 @@ async function startCsvImport(file) {
       return;
     }
     const mapping = Core.guessCsvMapping(parsed.header, parsed.rows);
-    const existingRecords = await dbGetAll('records');
+    const bookId = state.currentBookId;
+    const existingRecords = bookEntries(await dbGetAll('records'), bookId);
     const plan = Core.buildCsvImportPlan({
       header: parsed.header,
       rows: parsed.rows,
@@ -7447,6 +8014,7 @@ async function startCsvImport(file) {
     });
     csvImportState = {
       fileName: file.name || '账单.csv',
+      bookId,
       parsed,
       mapping,
       existingRecords,
@@ -7771,7 +8339,7 @@ async function startLegacyCsvRollback(file) {
       showToast('没有从文件中解析出可匹配的记录', 'warning', { duration: 5000 });
       return;
     }
-    const allRecords = await dbGetAll('records');
+    const allRecords = bookEntries(await dbGetAll('records'), state.currentBookId);
     const buckets = new Map();
     allRecords.forEach((record) => {
       const fp = Core.csvRecordFingerprint(record);
@@ -7828,7 +8396,8 @@ async function refreshAfterCsvImport() {
 async function confirmCsvImport() {
   if (!csvImportState || csvImportState.busy) return;
   const st = csvImportState;
-  const existingRecords = await dbGetAll('records');
+  const targetBookId = st.bookId || state.currentBookId;
+  const existingRecords = bookEntries(await dbGetAll('records'), targetBookId);
   const categories = await dbGetAll('categories');
   const plan = Core.buildCsvImportPlan({
     header: st.parsed.header,
@@ -7848,7 +8417,11 @@ async function confirmCsvImport() {
   let result;
   try {
     const categoryRows = buildCsvCategoryRows(plan.newCategories, categories);
-    result = await dbApplyCsvImport(plan.toInsert, categoryRows);
+    const rowsToInsert = plan.toInsert.map((row) => ({
+      ...row,
+      bookId: Core.normalizeBookId(targetBookId),
+    }));
+    result = await dbApplyCsvImport(rowsToInsert, categoryRows);
   } catch (err) {
     console.error('CSV 导入失败', err);
     st.busy = false;
@@ -7885,15 +8458,19 @@ async function confirmCsvImport() {
 }
 
 async function renderMine() {
-  const [bills, notes] = await Promise.all([
+  const [billsAll, notesAll] = await Promise.all([
     dbGetAll('records'), dbGetAll('notes'),
   ]);
+  const bills = bookEntries(billsAll, state.currentBookId);
+  const notes = bookEntries(notesAll, state.currentBookId);
   updateMineCounts(bills.length, notes.length);
   await renderCategories({ bills, notes }); // 这里会先把分类读进来，再算数量
   $('#mine-cat-summary').textContent =
     `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
-  syncBackupSafetyUI(bills, notes);
-  syncBudgetMineSummary(await getMonthlyBudget());
+  syncBackupSafetyUI(billsAll, notesAll);
+  syncBudgetMineSummary(await getMonthlyBudget(state.currentBookId));
+  if (!BOOKS.length) await loadBooks();
+  else syncBookSelectors();
   syncCsvImportHistoryUI();
 }
 
@@ -7936,10 +8513,67 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
         + '那边的数据不会出现在这里。');
     }
 
+    await loadBooks();
     await loadCategories(); // 加载分类数据
 
     // 老数据里的「待分类」并进记账（只搬一次，见 foldPendingIntoRecords 的说明）
     await foldPendingIntoRecords();
+
+    // 账本切换、管理与选择弹层
+    document.querySelectorAll('[data-book-picker]').forEach((btn) => {
+      btn.addEventListener('click', () => openBookSheet('global'));
+    });
+    document.querySelectorAll('[data-edit-book-open]').forEach((btn) => {
+      btn.addEventListener('click', () => openBookSheet('edit'));
+    });
+    $('#book-sheet-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-book-pick-id]');
+      if (btn) chooseBookFromSheet(btn.dataset.bookPickId);
+    });
+    $('#book-sheet-add').addEventListener('click', () => openBookModal(null, state.bookPickerContext));
+    $('#book-sheet-manage').addEventListener('click', () => {
+      closeBookSheet();
+      switchTab('page-mine');
+      requestAnimationFrame(() => {
+        const target = $('#mine-books-title');
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+    $('#book-sheet-close').addEventListener('click', closeBookSheet);
+    $('#book-sheet').addEventListener('click', (e) => {
+      if (e.target === $('#book-sheet')) closeBookSheet();
+    });
+    $('#add-book-btn').addEventListener('click', () => openBookModal(null, 'mine'));
+    $('#book-modal-cancel').addEventListener('click', closeBookModal);
+    $('#book-modal-confirm').addEventListener('click', saveBookFromModal);
+    $('#book-name-input').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      saveBookFromModal();
+    });
+    $('#book-modal').addEventListener('click', (e) => {
+      if (e.target === $('#book-modal')) closeBookModal();
+    });
+    $('#book-manage-list').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-book-action]');
+      if (!btn) return;
+      const action = btn.dataset.bookAction;
+      const bookId = btn.dataset.bookId;
+      if (action === 'select') await setCurrentBook(bookId);
+      else if (action === 'rename') openBookModal(bookId, 'mine');
+      else if (action === 'delete') await requestDeleteBook(bookId);
+    });
+    $('#book-move-targets').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-book-move-target]');
+      if (!btn || !bookDeleteDraft) return;
+      bookDeleteDraft.targetId = btn.dataset.bookMoveTarget;
+      renderBookMoveTargets();
+    });
+    $('#book-move-cancel').addEventListener('click', closeBookMoveModal);
+    $('#book-move-confirm').addEventListener('click', confirmDeleteBookWithMove);
+    $('#book-move-modal').addEventListener('click', (e) => {
+      if (e.target === $('#book-move-modal')) closeBookMoveModal();
+    });
 
     // 绑定分类管理弹窗按钮
     $('#cat-modal-cancel').addEventListener('click', closeCategoryModal);
@@ -8073,7 +8707,7 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
 
     // 点弹窗遮罩关闭
     document.querySelectorAll('.modal').forEach((m) => {
-      if (m.id === 'csv-import-modal') return;
+      if (m.id === 'csv-import-modal' || m.id === 'book-modal' || m.id === 'book-move-modal') return;
       m.addEventListener('click', (e) => {
         if (e.target === m) {
           m.classList.add('hidden');

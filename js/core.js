@@ -15,6 +15,7 @@
   /* ---------- 常量 ---------- */
   // 记账侧没认出分类时的兜底
   const UNKNOWN_CAT = { name: '待分类', icon: '❓' };
+  const DEFAULT_BOOK_ID = 'default';
 
   // 时间范围的合法值（明细页用 all/thisMonth/lastMonth，统计页多一个 week）
   const RANGES = ['all', 'today', 'week', 'thisMonth', 'lastMonth', 'day'];
@@ -313,6 +314,28 @@
   // 记账那套分类里，只看收入类或只看支出类
   function catsOfKind(categories, kind) {
     return (categories || []).filter((c) => (c.type || 'expense') === 'expense' && (c.kind || 'expense') === kind);
+  }
+
+  /* ---------- 账本 ---------- */
+  // 旧记录没有 bookId 时逻辑上归入默认账本，不要求在数据库里批量回填。
+  function normalizeBookId(value) {
+    const id = String(value == null ? '' : value).trim();
+    return id || DEFAULT_BOOK_ID;
+  }
+
+  function recordBookId(record) {
+    return normalizeBookId(record && record.bookId);
+  }
+
+  function filterBookEntries(rows, bookId) {
+    const target = normalizeBookId(bookId);
+    return (rows || []).filter((row) => recordBookId(row) === target);
+  }
+
+  // 现有 monthly 预算留给默认账本，其他账本使用独立键，旧数据无需迁移。
+  function budgetIdForBook(bookId) {
+    const id = normalizeBookId(bookId);
+    return id === DEFAULT_BOOK_ID ? 'monthly' : `monthly:${id}`;
   }
 
   // 分类管理里的记录条数：父分类包含其下所有子分类，子分类只统计自己的记录。
@@ -1279,6 +1302,7 @@
 
   return {
     UNKNOWN_CAT,
+    DEFAULT_BOOK_ID,
     RANGES,
     RANGE_LABELS,
     escapeHtml,
@@ -1297,6 +1321,10 @@
     dueReminders,
     catsOfType,
     catsOfKind,
+    normalizeBookId,
+    recordBookId,
+    filterBookEntries,
+    budgetIdForBook,
     categoryRecordCounts,
     subcategoryCandidate,
     normalizeInput,
