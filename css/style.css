@@ -147,7 +147,7 @@ body {
 .page {
   display: none;
   /* 页头去掉了，安全区（状态栏 / 灵动岛）由页面自己让开 */
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 16px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px 16px;
 }
 .page.active {
   display: block;
@@ -187,13 +187,13 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 3px 6px;
+  min-width: 28px;
+  min-height: 26px;
+  padding: 4px 8px;
   border-radius: var(--r-pill);
   background: var(--brand-tint);
   color: var(--brand);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -2497,6 +2497,33 @@ body.kb-open {
   gap: 10px;
   margin-top: 16px;
 }
+.edit-modal-box {
+  display: flex;
+  flex-direction: column;
+  max-height: 86vh;
+  padding: 0;
+  overflow: hidden;
+}
+.edit-modal-box > .modal-title {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 22px 22px 12px;
+}
+.edit-modal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 0 22px 10px;
+}
+.edit-modal-box > .modal-actions {
+  flex-shrink: 0;
+  margin-top: 0;
+  padding: 12px 22px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
 .budget-modal-box { max-width: 410px; }
 .budget-input-row,
 .budget-cat-money {
@@ -4225,15 +4252,31 @@ body.kb-open {
   }
 }
 @media (max-width: 340px) {
+  .list-header {
+    height: 60px;
+    min-height: 60px;
+  }
   .page-title-group { gap: 6px; }
   .record-header { gap: 6px; }
   .header-book-pill {
-    max-width: 130px;
+    max-width: 140px;
     gap: 4px;
     padding: 4px 7px 4px 6px;
   }
-  .companion-count { padding: 2px 5px; }
-  .companion-cat { width: 38px; height: 44px; }
+  .record-companion {
+    flex-direction: column;
+    gap: 0;
+  }
+  .companion-count {
+    min-height: 20px;
+    padding: 2px 6px;
+    font-size: 9.5px;
+  }
+  .companion-cat {
+    width: 34px;
+    height: 38px;
+    padding: 0;
+  }
 }
 
 .book-manage-list {
