@@ -5810,10 +5810,6 @@ function syncCalendarSelection() {
   const endBtn = $('#range-end-btn');
   if (startBtn) startBtn.classList.toggle('active', calState.activeSide === 'start');
   if (endBtn) endBtn.classList.toggle('active', calState.activeSide === 'end');
-  const startValue = $('#range-start-value');
-  const endValue = $('#range-end-value');
-  if (startValue) startValue.textContent = calendarBoundLabel(calState.start, calState.mode);
-  if (endValue) endValue.textContent = calendarBoundLabel(calState.end, calState.mode);
 
   if (!calState.start) {
     title.textContent = '选择日期范围';
