@@ -121,25 +121,22 @@ const DEFAULT_INCOME_CATEGORIES = [
 // 顺手记默认分类的识别关键词（界面上不展示，输入时自动认分类用）
 const NOTE_DEFAULT_KEYWORDS = {
   提醒: ['提醒', '记得', '别忘', '闹钟', '待办', '要做'],
-  密码: ['密码', '账号', '口令', '验证码', 'wifi', 'WiFi', '账户'],
 };
 
 // 顺手记默认分类
 const DEFAULT_NOTE_CATEGORIES = [
   { name: '提醒', icon: '⏰', keywords: [...NOTE_DEFAULT_KEYWORDS['提醒']], order: 1, type: 'note' },
-  { name: '密码', icon: '🔑', keywords: [...NOTE_DEFAULT_KEYWORDS['密码']], order: 2, type: 'note', passwordForm: true },
-  { name: '其他', icon: '💡', keywords: [], order: 3, type: 'note' },
+  { name: '其他', icon: '💡', keywords: [], order: 2, type: 'note' },
   // 清单：不是新体系，而是"点它就进清单编辑"的一个入口。
   // 注意——**一条记录是不是清单，看它有没有 items 字段，不看分类名**
   // （分类名可以改；「提醒」就是按名字认的，改名即失效，那个坑别再踩一遍）
-  { name: '清单', icon: '📋', keywords: [], order: 4, type: 'note' },
+  { name: '清单', icon: '📋', keywords: [], order: 3, type: 'note' },
 ];
 
 // 「提醒」分类是按名字认的：分类改名后就不再触发提醒（已知限制）
 const REMIND_CAT_NAME = '提醒';
 // 「清单」入口用同一个做法：点它直接进清单编辑（形态仍由 items 决定）
 const CHECKLIST_CAT_NAME = '清单';
-const PASSWORD_CAT_NAME = '密码';
 const NOTE_SEEDED_KEY = 'miaojia-note-checklist-seeded';
 
 // UNKNOWN_CAT 定义在 js/core.js，这里用的是上面解构出来的那一份（保持同一个对象引用）
@@ -272,6 +269,12 @@ function formatBookBalance(value) {
   return `${amount < 0 ? '-' : ''}¥${fmtAmount(Math.abs(amount))}`;
 }
 
+// 统计页专用：1 万 / 1 亿起切换紧凑单位；明细、预算输入和账本余额仍用精确金额。
+function formatStatAmount(value) {
+  const amount = Number(value) || 0;
+  return `${amount < 0 ? '-' : ''}¥${Core.fmtAmountCompact(Math.abs(amount))}`;
+}
+
 function syncBookBalanceLabels() {
   const balance = formatBookBalance(BOOK_BALANCES.get(state.currentBookId) || 0);
   document.querySelectorAll('[data-book-balance-label]').forEach((el) => {
@@ -375,15 +378,12 @@ function isPasswordCategory(catOrName) {
   const cat = typeof catOrName === 'string'
     ? CATEGORIES.find((c) => c.name === catOrName && (c.type || 'expense') === 'note')
     : catOrName;
-  return !!cat && (cat.passwordForm === true || cat.name === PASSWORD_CAT_NAME);
+  return !!cat && cat.passwordForm === true;
 }
 
-// 密码分类可能被改名，但 passwordForm 会跟着分类保留；按标记找，别只认默认名称。
+// 密码分类由用户在分类管理里明确开启；不再按「密码」这个名字自动判断。
 function passwordCategory() {
-  const cats = topCatsOfType('note');
-  return cats.find((c) => c.passwordForm === true)
-    || cats.find((c) => c.name === PASSWORD_CAT_NAME)
-    || null;
+  return topCatsOfType('note').find((c) => c.passwordForm === true) || null;
 }
 
 // 从数据库加载分类；首次使用、或老数据缺 type 字段时自动补齐
@@ -408,10 +408,19 @@ async function loadCategories() {
     // 用户自己删掉之后不会再冒出来；如果他已经有个叫「清单」的分类，就跳过，不重复塞。
     if (prefs.getValue(NOTE_SEEDED_KEY, '') !== '1') {
       if (!cats.some((c) => c.type === 'note' && c.name === '清单')) {
-        await saveCategory({ name: '清单', icon: '📋', keywords: [], order: 4, type: 'note' });
+        await saveCategory({ name: '清单', icon: '📋', keywords: [], order: 3, type: 'note' });
       }
       prefs.setValue(NOTE_SEEDED_KEY, '1');
       cats = await dbGetAll('categories');
+    }
+    // v182：系统自带「密码」分类退场。放在关键词补齐之前，
+    // 这样旧「密码」分类离开后不会再被补上一次默认关键词。
+    try {
+      const migrated = await dbMigrateLegacyPasswordCategories();
+      if (migrated && migrated.changed) cats = await dbGetAll('categories');
+    } catch (e) {
+      // 迁移是一笔原子事务；失败时保留旧分类，下次启动继续尝试，不拿默认分类覆盖用户数据。
+      console.error('迁移旧密码分类失败', e);
     }
     // 老版本的顺手记分类没有关键词，补一次（关键词不在界面上展示，用户也不会自己去清空）
     if (cats.some((c) => c.type === 'note' && (c.keywords || []).length === 0 && NOTE_DEFAULT_KEYWORDS[c.name])) {
@@ -763,6 +772,49 @@ function dbSeedNoteKeywords() {
   }));
 }
 
+// 老用户的「密码」分类与其历史记录在同一笔事务里迁移：
+// 有历史密码 → 自动建「我的密码」并把记录改归过去；没有 → 只删旧分类。
+function dbMigrateLegacyPasswordCategories() {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(['categories', 'notes'], 'readwrite');
+    const catsStore = t.objectStore('categories');
+    const notesStore = t.objectStore('notes');
+    let result = { changed: false, movedNotes: 0 };
+
+    const notesReq = notesStore.getAll();
+    notesReq.onsuccess = () => {
+      const notes = notesReq.result || [];
+      const catsReq = catsStore.getAll();
+      catsReq.onsuccess = () => {
+        const cats = catsReq.result || [];
+        const plan = Core.passwordCategoryMigrationPlan(cats, notes);
+        if (!plan) return;
+
+        if (plan.createCategory) catsStore.add({ ...plan.createCategory });
+        plan.legacyCategoryIds.forEach((id) => {
+          if (id != null) catsStore.delete(id);
+        });
+        const affected = new Set(plan.affectedNoteIds);
+        notes.forEach((row) => {
+          if (!affected.has(row.id)) return;
+          notesStore.put({ ...row, category: plan.targetName });
+        });
+        result = { changed: true, movedNotes: plan.affectedNoteIds.length };
+      };
+    };
+
+    t.oncomplete = () => {
+      if (result.changed) {
+        noteBackupMutation('categories');
+        if (result.movedNotes) noteBackupMutation('notes');
+      }
+      resolve(result);
+    };
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+
 /* ---------- 5. 页面状态 ---------- */
 /* 明细页看哪一类，分两种来源（这段必须放在 state 之前，state 初始化就要用它）：
  *  1. 用户手动点过类型按钮 → 一直用他点的（存起来），直到他再记一笔新的
@@ -808,6 +860,7 @@ const state = {
   editingCatId: null, // 当前编辑的分类ID
   editingCatType: null, // 当前编辑的分类属于哪一组（'expense' | 'note'）
   editingCatParent: '', // 编辑/新增的是哪个父分类下的二级分类（空 = 顶级）
+  editingCatPassword: false, // 顺手记顶级分类是否启用密码存储模式
   editingRecordId: null,       // 当前编辑的记账条目ID
   editingRecordCategory: null, // 编辑弹窗里选中的分类
   editingRecordKind: 'expense', // 编辑弹窗当前只展示原记录的收支分类
@@ -2233,7 +2286,7 @@ function renderNoteCard(cat) {
 
   if (isPassword) {
     bindSecretToggle('#password-value', '#password-toggle');
-    $('#view-passwords').addEventListener('click', () => openPasswordBook());
+    $('#view-passwords').addEventListener('click', () => openPasswordBook(cat.name));
   }
   $('#note-save').addEventListener('click', submitNoteCard);
 }
@@ -2252,7 +2305,11 @@ function bindSecretToggle(inputSel, buttonSel) {
 
 function openPasswordBook(categoryName = '') {
   const cat = passwordCategory();
-  const targetCategory = categoryName || (cat ? cat.name : PASSWORD_CAT_NAME);
+  const targetCategory = categoryName || (cat ? cat.name : '');
+  if (!targetCategory) {
+    showToast('先到「我的」创建一个密码分类', 'warning');
+    return;
+  }
   closeCard();
   state.detailType = 'notes';
   state.detailTypeManual = true;
@@ -4506,6 +4563,7 @@ function categoryRow(cat, isSub, subCount = 0, expanded = false, recordCount = 0
   const titleHtml = `<div class="cat-title-row">
       <div class="cat-name-wrap">
         <div class="item-title">${escapeHtml(cat.name)}</div>
+        ${cat.passwordForm ? '<span class="cat-password-badge">🔐 密码</span>' : ''}
         <span class="cat-record-count">${recordCount} 条</span>
       </div>
       ${isSub || !subCount ? '' : `<button type="button" class="subcat-toggle${expanded ? '' : ' collapsed'}"
@@ -4690,6 +4748,8 @@ function openEditCategoryModal(cat = null, type = 'expense', kind = 'expense', p
   state.editingCatType = cat ? (cat.type || 'expense') : type;
   state.editingCatKind = cat ? (cat.kind || 'expense') : (type === 'note' ? null : kind);
   state.editingCatParent = cat ? (cat.parent || '') : (parent || '');
+  state.editingCatPassword = !!(cat && (cat.type || 'expense') === 'note'
+    && !cat.parent && cat.passwordForm === true);
 
   const modal = $('#cat-modal');
   const title = modal.querySelector('.modal-title');
@@ -4713,6 +4773,8 @@ function openEditCategoryModal(cat = null, type = 'expense', kind = 'expense', p
   $('#cat-parent-hint').classList.toggle('hidden', !isSub);
   $('#cat-parent-hint').textContent = isSub ? `父分类：${state.editingCatParent}` : '';
   $('#cat-icon-field').classList.toggle('hidden', isSub);
+  $('#cat-password-field').classList.toggle('hidden', !(isNote && !isSub));
+  syncCatPasswordToggle();
   renderCatKindChips(isNote || isSub);
 
   // 打开时直接翻到当前图标所在的那一组，一眼能看到选的是哪个
@@ -4720,6 +4782,13 @@ function openEditCategoryModal(cat = null, type = 'expense', kind = 'expense', p
   renderIconPicker(iconInput.value.trim());
   modal.classList.remove('hidden');
   focusIfDesktop(nameInput);
+}
+
+function syncCatPasswordToggle() {
+  const btn = $('#cat-password-toggle');
+  if (!btn) return;
+  btn.setAttribute('aria-checked', String(!!state.editingCatPassword));
+  btn.classList.toggle('active', !!state.editingCatPassword);
 }
 
 // 弹窗里的「类型：支出 / 收入」。顺手记分类没有收支之分，整块藏起来。
@@ -4845,6 +4914,7 @@ function closeCategoryModal() {
   state.editingCatId = null;
   state.editingCatType = null;
   state.editingCatParent = '';
+  state.editingCatPassword = false;
 }
 
 // 保存分类
@@ -4870,6 +4940,24 @@ async function handleSaveCategory() {
       return;
     }
     const before = { ...cat, keywords: [...(cat.keywords || [])] };
+    const wantPassword = type === 'note' && !parent && !!state.editingCatPassword;
+    if (type === 'note' && !parent && wantPassword !== !!cat.passwordForm) {
+      const notesInCat = (await dbGetAll('notes')).filter((row) => row.category === cat.name);
+      if (!wantPassword) {
+        const passwordCount = notesInCat.filter((row) => typeof row.password === 'string' && row.password.length).length;
+        if (passwordCount) {
+          showToast(`这个分类里还有 ${passwordCount} 条密码，先移走或删除后再关闭密码模式`, 'warning', { duration: 5200 });
+          return;
+        }
+      } else if (notesInCat.length) {
+        const yes = await appConfirm({
+          title: '启用密码模式？',
+          message: `这个分类下已有 ${notesInCat.length} 条普通顺手记。启用后会按密码记录展示，没有实际密码的会提示补录。`,
+          confirmText: '启用',
+        });
+        if (!yes) return;
+      }
+    }
     // 父分类换图标时，二级分类继承的图标也要跟着换；撤销时要能还原
     const kidsBefore = parent ? [] : CATEGORIES
       .filter((c) => c.parent === cat.name && (c.type || 'expense') === type)
@@ -4878,15 +4966,19 @@ async function handleSaveCategory() {
     // 顺手记分类没有收支之分，别给它塞 kind
     const nextKind = type === 'note' ? undefined : (state.editingCatKind || cat.kind || 'expense');
     const nextIcon = parent ? cat.icon : icon;
-    const keepPasswordForm = cat.passwordForm || (type === 'note' && cat.name === PASSWORD_CAT_NAME)
-      || (type === 'note' && name === PASSWORD_CAT_NAME);
-    await saveCategory({
+    const nextCat = {
       ...cat,
       name,
       icon: nextIcon,
       kind: nextKind,
-      passwordForm: keepPasswordForm || undefined,
-    });
+    };
+    delete nextCat.passwordForm;
+    delete nextCat.customPassword;
+    if (type === 'note' && !parent) {
+      nextCat.customPassword = !!wantPassword;
+      if (wantPassword) nextCat.passwordForm = true;
+    }
+    await saveCategory(nextCat);
     if (!parent && before.name !== name && expandedSubcats.has(before.name)) {
       expandedSubcats.delete(before.name);
       expandedSubcats.add(name);
@@ -4940,7 +5032,10 @@ async function handleSaveCategory() {
   };
   if (parent) newCat.parent = parent;
   if (type !== 'note') newCat.kind = kind;
-  if (type === 'note' && !parent && name === PASSWORD_CAT_NAME) newCat.passwordForm = true;
+  if (type === 'note' && !parent) {
+    newCat.customPassword = !!state.editingCatPassword;
+    if (state.editingCatPassword) newCat.passwordForm = true;
+  }
   hideUndo();
   const newId = await saveCategory(newCat);
   if (parent) {
@@ -5250,13 +5345,33 @@ function fmtRangeShort(start, end) {
 }
 
 function fmtRangeCompact(start, end) {
-  if (!end || dayKey(start) === dayKey(end)) return fmtMonthDayCompact(start);
+  const now = new Date();
   const a = new Date(start);
+  if (!end || dayKey(start) === dayKey(end)) {
+    return a.getFullYear() === now.getFullYear()
+      ? `${a.getMonth() + 1}/${a.getDate()}`
+      : `${String(a.getFullYear()).slice(-2)}/${a.getMonth() + 1}/${a.getDate()}`;
+  }
   const b = new Date(end);
-  if (a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth()) {
+  const sameYear = a.getFullYear() === b.getFullYear();
+  const wholeYear = sameYear
+    && a.getMonth() === 0 && a.getDate() === 1
+    && b.getMonth() === 11 && b.getDate() === 31;
+  if (wholeYear) return `${a.getFullYear()}年`;
+  const monthEnd = new Date(b.getFullYear(), b.getMonth() + 1, 0).getDate();
+  const wholeMonths = a.getDate() === 1 && b.getDate() === monthEnd;
+  if (sameYear && a.getMonth() === b.getMonth()) {
+    if (wholeMonths) return `${a.getMonth() + 1}月`;
     return `${a.getMonth() + 1}/${a.getDate()}–${b.getDate()}`;
   }
-  return `${fmtMonthDayCompact(start)}–${fmtMonthDayCompact(end)}`;
+  if (sameYear) {
+    if (wholeMonths) return `${a.getMonth() + 1}–${b.getMonth() + 1}月`;
+    return `${a.getMonth() + 1}/${a.getDate()}–${b.getMonth() + 1}/${b.getDate()}`;
+  }
+  if (a.getMonth() === 0 && a.getDate() === 1 && b.getMonth() === 11 && b.getDate() === 31) {
+    return `${a.getFullYear()}–${b.getFullYear()}`;
+  }
+  return `${String(a.getFullYear()).slice(-2)}/${a.getMonth() + 1}–${String(b.getFullYear()).slice(-2)}/${b.getMonth() + 1}`;
 }
 
 // 筛选入口上直接写清当前状态：本月 / 11月3日 · 餐饮
@@ -5446,41 +5561,115 @@ $('#filter-reset').addEventListener('click', () => {
   applyVisibleFilter({ range: 'all', category: '' });
 });
 
-/* —— 选择日期区间：第一次点开始，第二次点结束 —— */
-const calState = { year: 0, month: 0, start: 0, end: 0 };
+/* —— 选择日期区间：快捷范围 + 按年 / 按月 / 按日 ——
+ * 统计和明细共用；记录 / 编辑日期仍只取单日。
+ * 对外仍写起止日时间戳，不改已有数据结构和筛选状态。 */
+const calState = {
+  year: 0,
+  month: 0,
+  gridYear: 0,
+  start: 0,
+  end: 0,
+  mode: 'day',       // 'year' | 'month' | 'day'
+  activeSide: 'start',
+  jumpOpen: false,
+};
 let dateSheetFromFilter = false;
-let dateSheetMode = 'detail'; // 'detail' | 'stats' | 'record'
+let dateSheetMode = 'detail'; // 'detail' | 'stats' | 'record' | 'edit'
 let calDraftTouched = false;
 
+function isRangeDateSheet() {
+  return dateSheetMode === 'detail' || dateSheetMode === 'stats';
+}
+
+function monthRangeTimestamps(year, month) {
+  return {
+    start: new Date(year, month, 1).getTime(),
+    end: new Date(year, month + 1, 0).getTime(),
+  };
+}
+
+function yearRangeTimestamps(year) {
+  return {
+    start: new Date(year, 0, 1).getTime(),
+    end: new Date(year, 11, 31).getTime(),
+  };
+}
+
+function inferCalendarMode(start, end) {
+  if (!start || !end) return 'day';
+  const a = new Date(start);
+  const b = new Date(end);
+  if (a.getMonth() === 0 && a.getDate() === 1 && b.getMonth() === 11 && b.getDate() === 31) {
+    return 'year';
+  }
+  const monthEnd = monthRangeTimestamps(b.getFullYear(), b.getMonth()).end;
+  if (a.getDate() === 1 && dayKey(end) === dayKey(monthEnd)) return 'month';
+  return 'day';
+}
+
+function quickDateBounds(key, nowTs = Date.now()) {
+  const now = new Date(nowTs);
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const today = dayKey(nowTs);
+  if (key === 'thisMonth') return monthRangeTimestamps(y, m);
+  if (key === 'lastMonth') return monthRangeTimestamps(y, m - 1);
+  if (key === 'thisYear') return yearRangeTimestamps(y);
+  if (key === 'lastYear') return yearRangeTimestamps(y - 1);
+  if (key === 'last3m') return { start: new Date(y, m - 2, 1).getTime(), end: today };
+  if (key === 'last6m') return { start: new Date(y, m - 5, 1).getTime(), end: today };
+  if (key === 'last12m') return { start: new Date(y, m - 11, 1).getTime(), end: today };
+  return null;
+}
+
+function resetRangeCalendarState(start, end) {
+  const a = start ? dayKey(start) : 0;
+  const b = end ? dayKey(end) : a;
+  calState.start = a && b ? Math.min(a, b) : a;
+  calState.end = a && b ? Math.max(a, b) : 0;
+  calState.mode = inferCalendarMode(calState.start, calState.end);
+  const base = calState.start ? new Date(calState.start) : new Date();
+  calState.year = base.getFullYear();
+  calState.month = base.getMonth();
+  calState.gridYear = calState.year;
+  calState.activeSide = 'start';
+  calState.jumpOpen = false;
+  calDraftTouched = false;
+}
+
+function openRangeDateSheet(mode, range, day, endDay) {
+  dateSheetMode = mode;
+  let start = 0;
+  let end = 0;
+  if (range === 'day' && day) {
+    start = dayKey(day);
+    end = dayKey(endDay || day);
+  } else if (range && range !== 'all') {
+    const win = Core.rangeWindow(range, Date.now());
+    if (win.from != null) {
+      start = dayKey(win.from);
+      end = dayKey(win.to);
+    }
+  }
+  resetRangeCalendarState(start, end);
+  renderCalendar();
+  $('#date-sheet').classList.remove('hidden');
+}
+
 function openDateSheet() {
-  dateSheetMode = 'detail';
   // 日历是从筛选面板里打开的：先把下面那层收起来，避免两个弹层叠在一起看不清
   dateSheetFromFilter = !$('#range-sheet').classList.contains('hidden');
   if (dateSheetFromFilter) $('#range-sheet').classList.add('hidden');
   const range = state.searchMode ? state.searchRange : state.detailRange;
   const day = state.searchMode ? state.searchDay : state.detailDay;
   const endDay = state.searchMode ? state.searchEndDay : state.detailEndDay;
-  const base = range === 'day' && day ? new Date(day) : new Date();
-  calState.start = range === 'day' ? day : 0;
-  calState.end = range === 'day' ? (endDay || day) : 0;
-  calDraftTouched = false;
-  calState.year = base.getFullYear();
-  calState.month = base.getMonth();
-  renderCalendar();
-  $('#date-sheet').classList.remove('hidden');
+  openRangeDateSheet('detail', range, day, endDay);
 }
 
 function openStatsDateSheet() {
-  dateSheetMode = 'stats';
   dateSheetFromFilter = false;
-  const base = state.statsRange === 'day' && state.statsDay ? new Date(state.statsDay) : new Date();
-  calState.start = state.statsRange === 'day' ? state.statsDay : 0;
-  calState.end = state.statsRange === 'day' ? (state.statsEndDay || state.statsDay) : 0;
-  calDraftTouched = false;
-  calState.year = base.getFullYear();
-  calState.month = base.getMonth();
-  renderCalendar();
-  $('#date-sheet').classList.remove('hidden');
+  openRangeDateSheet('stats', state.statsRange, state.statsDay, state.statsEndDay);
 }
 
 function openRecordDateSheet() {
@@ -5488,12 +5677,8 @@ function openRecordDateSheet() {
   dateSheetMode = 'record';
   dateSheetFromFilter = false;
   const selected = state.recordDate || dayKey(Date.now());
-  const base = new Date(selected);
-  calState.start = selected;
-  calState.end = selected;
-  calDraftTouched = false;
-  calState.year = base.getFullYear();
-  calState.month = base.getMonth();
+  resetRangeCalendarState(selected, selected);
+  calState.mode = 'day';
   renderCalendar();
   $('#date-sheet').classList.remove('hidden');
 }
@@ -5503,18 +5688,15 @@ function openEditDateSheet() {
   dateSheetMode = 'edit';
   dateSheetFromFilter = false;
   const selected = state.editDate || dayKey(Date.now());
-  const base = new Date(selected);
-  calState.start = selected;
-  calState.end = selected;
-  calDraftTouched = false;
-  calState.year = base.getFullYear();
-  calState.month = base.getMonth();
+  resetRangeCalendarState(selected, selected);
+  calState.mode = 'day';
   renderCalendar();
   $('#date-sheet').classList.remove('hidden');
 }
 
 function closeDateSheet() {
   $('#date-sheet').classList.add('hidden');
+  calState.jumpOpen = false;
   if (dateSheetFromFilter) $('#range-sheet').classList.remove('hidden');
   dateSheetFromFilter = false;
 }
@@ -5553,6 +5735,24 @@ function applyCalendarRange(start, end) {
   closeDateSheet();
 }
 
+function applyQuickDateRange(key) {
+  if (dateSheetMode === 'stats' && (key === 'thisMonth' || key === 'lastMonth')) {
+    closeDateSheet();
+    applyStatsRange(key, { animate: false });
+    return;
+  }
+  if (dateSheetMode === 'detail' && (key === 'thisMonth' || key === 'lastMonth')) {
+    applyVisibleFilter({ range: key });
+    closeDateSheet();
+    return;
+  }
+  const bounds = quickDateBounds(key);
+  if (!bounds) return;
+  calState.start = dayKey(bounds.start);
+  calState.end = dayKey(bounds.end);
+  applyCalendarRange(calState.start, calState.end);
+}
+
 function pickCalendarDay(ts) {
   if (dateSheetMode === 'record' || dateSheetMode === 'edit') {
     calState.start = ts;
@@ -5574,35 +5774,92 @@ function pickCalendarDay(ts) {
   renderCalendar();
 }
 
+function calendarBoundLabel(ts, mode) {
+  if (!ts) return '请选择';
+  const d = new Date(ts);
+  if (mode === 'year') return `${d.getFullYear()}年`;
+  if (mode === 'month') return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+  return fmtDayShort(ts);
+}
+
+function syncQuickDateChips() {
+  document.querySelectorAll('#date-quick-ranges .date-quick-chip').forEach((btn) => {
+    const bounds = quickDateBounds(btn.dataset.quick);
+    const active = !!(bounds && calState.start && calState.end
+      && dayKey(calState.start) === dayKey(bounds.start)
+      && dayKey(calState.end) === dayKey(bounds.end));
+    btn.classList.toggle('active', active);
+  });
+}
+
 function syncCalendarSelection() {
   const title = $('#date-sheet-title');
   const ok = $('#cal-confirm');
   if (!title || !ok) return;
-  if (dateSheetMode === 'record' || dateSheetMode === 'edit') {
+  if (!isRangeDateSheet()) {
     const prefix = dateSheetMode === 'edit' ? '修改日期' : '记录日期';
     title.textContent = calState.start ? `${prefix} · ${fmtDayShort(calState.start)}` : `选择${prefix}`;
     ok.disabled = !calState.start;
     ok.textContent = '确定';
     return;
   }
+
+  const slots = $('#date-range-slots');
+  if (slots) slots.classList.toggle('hidden', calState.mode === 'day');
+  const startBtn = $('#range-start-btn');
+  const endBtn = $('#range-end-btn');
+  if (startBtn) startBtn.classList.toggle('active', calState.activeSide === 'start');
+  if (endBtn) endBtn.classList.toggle('active', calState.activeSide === 'end');
+  const startValue = $('#range-start-value');
+  const endValue = $('#range-end-value');
+  if (startValue) startValue.textContent = calendarBoundLabel(calState.start, calState.mode);
+  if (endValue) endValue.textContent = calendarBoundLabel(calState.end, calState.mode);
+
   if (!calState.start) {
-    title.textContent = '选择开始日期';
+    title.textContent = '选择日期范围';
     ok.disabled = true;
     ok.textContent = '确定';
     return;
   }
   if (!calState.end) {
-    title.textContent = `${fmtDayShort(calState.start)} · 再选结束日期`;
+    title.textContent = `${calendarBoundLabel(calState.start, calState.mode)} · 再选结束`;
     ok.disabled = false;
     ok.textContent = '确定';
     return;
   }
-  title.textContent = fmtRangeShort(calState.start, calState.end);
+  if (calState.mode === 'year' || calState.mode === 'month') {
+    const a = calendarBoundLabel(calState.start, calState.mode);
+    const b = calendarBoundLabel(calState.end, calState.mode);
+    title.textContent = a === b ? a : `${a}—${b}`;
+  } else {
+    title.textContent = fmtRangeShort(calState.start, calState.end);
+  }
   ok.disabled = false;
   ok.textContent = '确定';
 }
 
-function renderCalendar() {
+function renderCalJump() {
+  const box = $('#cal-jump');
+  if (!box) return;
+  box.classList.toggle('hidden', !calState.jumpOpen);
+  if (!calState.jumpOpen) return;
+  $('#cal-jump-year').textContent = `${calState.year}年`;
+  const now = new Date();
+  const months = $('#cal-jump-months');
+  months.innerHTML = '';
+  for (let m = 0; m < 12; m++) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cal-jump-month' + (m === calState.month ? ' active' : '');
+    btn.dataset.month = String(m);
+    btn.textContent = `${m + 1}月`;
+    btn.disabled = calState.year > now.getFullYear()
+      || (calState.year === now.getFullYear() && m > now.getMonth());
+    months.appendChild(btn);
+  }
+}
+
+function renderDayCalendar() {
   const y = calState.year;
   const m = calState.month;
   $('#cal-title').textContent = `${y}年${m + 1}月`;
@@ -5631,8 +5888,163 @@ function renderCalendar() {
     if (ts > nowKey) b.disabled = true;
     grid.appendChild(b);
   }
+  renderCalJump();
+}
+
+function setCalendarYear(year) {
+  const chosen = yearRangeTimestamps(year);
+  if (calState.activeSide === 'start' || !calState.start) {
+    calState.start = chosen.start;
+    if (!calState.end || calState.end < chosen.start) calState.end = chosen.end;
+    calState.activeSide = 'end';
+  } else if (calState.start && chosen.end < calState.start) {
+    const oldStartYear = new Date(calState.start).getFullYear();
+    calState.start = chosen.start;
+    calState.end = yearRangeTimestamps(oldStartYear).end;
+  } else {
+    calState.end = chosen.end;
+  }
+  calState.year = year;
+  calState.month = 0;
+  calState.gridYear = year;
+  renderCalendar();
+}
+
+function setCalendarMonth(year, month) {
+  const chosen = monthRangeTimestamps(year, month);
+  if (calState.activeSide === 'start' || !calState.start) {
+    calState.start = chosen.start;
+    if (!calState.end || calState.end < chosen.start) calState.end = chosen.end;
+    calState.activeSide = 'end';
+  } else if (calState.start && chosen.end < calState.start) {
+    const oldStart = new Date(calState.start);
+    calState.start = chosen.start;
+    calState.end = monthRangeTimestamps(oldStart.getFullYear(), oldStart.getMonth()).end;
+  } else {
+    calState.end = chosen.end;
+  }
+  calState.year = year;
+  calState.month = month;
+  calState.gridYear = year;
+  renderCalendar();
+}
+
+function renderDateGrid() {
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth();
+  const box = $('#cal-grid-options');
+  box.innerHTML = '';
+
+  if (calState.mode === 'year') {
+    const decade = Math.floor(calState.gridYear / 10) * 10;
+    $('#cal-grid-heading').textContent = `${decade}–${decade + 9}年`;
+    box.className = 'date-grid-options years';
+    const startYear = calState.start ? new Date(calState.start).getFullYear() : null;
+    const endYear = calState.end ? new Date(calState.end).getFullYear() : null;
+    for (let y = decade; y < decade + 10; y++) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'date-grid-option';
+      btn.dataset.year = String(y);
+      btn.textContent = `${y}年`;
+      btn.disabled = y > currentYear;
+      if (startYear != null && endYear != null && y >= startYear && y <= endYear) btn.classList.add('in-range');
+      if (y === startYear || y === endYear) btn.classList.add('sel');
+      box.appendChild(btn);
+    }
+    return;
+  }
+
+  const y = calState.gridYear;
+  $('#cal-grid-heading').textContent = `${y}年`;
+  box.className = 'date-grid-options';
+  const startDate = calState.start ? new Date(calState.start) : null;
+  const endDate = calState.end ? new Date(calState.end) : null;
+  const startKey = startDate ? startDate.getFullYear() * 12 + startDate.getMonth() : null;
+  const endKey = endDate ? endDate.getFullYear() * 12 + endDate.getMonth() : null;
+  for (let m = 0; m < 12; m++) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'date-grid-option';
+    btn.dataset.year = String(y);
+    btn.dataset.month = String(m);
+    btn.textContent = `${m + 1}月`;
+    btn.disabled = y > currentYear || (y === currentYear && m > currentMonth);
+    const key = y * 12 + m;
+    if (startKey != null && endKey != null && key >= startKey && key <= endKey) btn.classList.add('in-range');
+    if (key === startKey || key === endKey) btn.classList.add('sel');
+    box.appendChild(btn);
+  }
+}
+
+function renderCalendar() {
+  const rangeMode = isRangeDateSheet();
+  $('#date-range-tools').classList.toggle('hidden', !rangeMode);
+  $('#cal-today').classList.toggle('hidden', rangeMode);
+  if (rangeMode) {
+    document.querySelectorAll('.date-mode-btn').forEach((btn) => {
+      const active = btn.dataset.dateMode === calState.mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    syncQuickDateChips();
+  }
+  const gridMode = rangeMode && (calState.mode === 'year' || calState.mode === 'month');
+  $('#cal-month-panel').classList.toggle('hidden', !gridMode);
+  $('#cal-day-panel').classList.toggle('hidden', gridMode);
+  if (gridMode) renderDateGrid();
+  else renderDayCalendar();
   syncCalendarSelection();
 }
+
+$('#date-quick-ranges').addEventListener('click', (e) => {
+  const btn = e.target.closest('.date-quick-chip');
+  if (!btn) return;
+  applyQuickDateRange(btn.dataset.quick);
+});
+
+$('#date-granularity').addEventListener('click', (e) => {
+  const btn = e.target.closest('.date-mode-btn');
+  if (!btn) return;
+  calState.mode = btn.dataset.dateMode;
+  calState.jumpOpen = false;
+  const base = calState.activeSide === 'start' ? calState.start : (calState.end || calState.start);
+  if (base) calState.gridYear = new Date(base).getFullYear();
+  renderCalendar();
+});
+
+$('#range-start-btn').addEventListener('click', () => {
+  calState.activeSide = 'start';
+  renderCalendar();
+});
+$('#range-end-btn').addEventListener('click', () => {
+  calState.activeSide = 'end';
+  renderCalendar();
+});
+
+$('#cal-grid-options').addEventListener('click', (e) => {
+  const btn = e.target.closest('.date-grid-option');
+  if (!btn || btn.disabled) return;
+  const year = Number(btn.dataset.year);
+  if (calState.mode === 'year') {
+    setCalendarYear(year);
+    return;
+  }
+  if (calState.mode === 'month') setCalendarMonth(year, Number(btn.dataset.month));
+});
+
+$('#cal-grid-prev').addEventListener('click', () => {
+  const step = calState.mode === 'year' ? 10 : 1;
+  calState.gridYear = Math.max(new Date().getFullYear() - 100, calState.gridYear - step);
+  renderCalendar();
+});
+
+$('#cal-grid-next').addEventListener('click', () => {
+  const step = calState.mode === 'year' ? 10 : 1;
+  calState.gridYear = Math.min(new Date().getFullYear(), calState.gridYear + step);
+  renderCalendar();
+});
 
 $('#cal-grid').addEventListener('click', (e) => {
   const b = e.target.closest('.cal-day');
@@ -5640,15 +6052,40 @@ $('#cal-grid').addEventListener('click', (e) => {
   pickCalendarDay(Number(b.dataset.day));
 });
 
+$('#cal-title').addEventListener('click', () => {
+  calState.jumpOpen = !calState.jumpOpen;
+  renderCalendar();
+});
+
+$('#cal-jump-prev').addEventListener('click', () => {
+  calState.year = Math.max(new Date().getFullYear() - 100, calState.year - 1);
+  renderCalendar();
+});
+
+$('#cal-jump-next').addEventListener('click', () => {
+  calState.year = Math.min(new Date().getFullYear(), calState.year + 1);
+  renderCalendar();
+});
+
+$('#cal-jump-months').addEventListener('click', (e) => {
+  const btn = e.target.closest('.cal-jump-month');
+  if (!btn || btn.disabled) return;
+  calState.month = Number(btn.dataset.month);
+  calState.jumpOpen = false;
+  renderCalendar();
+});
+
 $('#cal-prev').addEventListener('click', () => {
   calState.month -= 1;
   if (calState.month < 0) { calState.month = 11; calState.year -= 1; }
+  calState.jumpOpen = false;
   renderCalendar();
 });
 
 $('#cal-next').addEventListener('click', () => {
   calState.month += 1;
   if (calState.month > 11) { calState.month = 0; calState.year += 1; }
+  calState.jumpOpen = false;
   renderCalendar();
 });
 
@@ -6004,21 +6441,23 @@ function renderStatsPane(range, records, budget) {
   const singleDay = range === 'today'
     || (range === 'day' && dayKey(state.statsDay) === dayKey(state.statsEndDay || state.statsDay));
   const s = Core.summarize(records, range, customRange);
+  const customText = range === 'day'
+    ? fmtRangeCompact(state.statsDay, state.statsEndDay || state.statsDay)
+    : '';
   const rangeText = range === 'day'
-    ? (singleDay ? fmtDayShort(state.statsDay) : '区间')
+    ? (singleDay ? fmtDayShort(state.statsDay) : (customText.length <= 4 ? customText : '区间'))
     : (Core.RANGE_LABELS[range] || '');
   pane.querySelector('.stat-label').textContent = `${rangeText}支出`;
   pane.querySelector('.stat-label-income').textContent = `${rangeText}收入`;
-  pane.querySelector('.stat-expense').textContent = `¥${fmtAmount(s.expenseTotal)}`;
-  pane.querySelector('.stat-income').textContent = `¥${fmtAmount(s.incomeTotal)}`;
-  pane.querySelector('.stat-balance').textContent =
-    `${s.balance < 0 ? '-' : ''}¥${fmtAmount(Math.abs(s.balance))}`;
+  pane.querySelector('.stat-expense').textContent = formatStatAmount(s.expenseTotal);
+  pane.querySelector('.stat-income').textContent = formatStatAmount(s.incomeTotal);
+  pane.querySelector('.stat-balance').textContent = formatStatAmount(s.balance);
   renderStatBudget(pane, range, records, budget);
 
   const isIncome = state.statsCatType === 'income';
   const total = isIncome ? s.incomeTotal : s.expenseTotal;
   pane.querySelector('.stat-cats-title').textContent = isIncome ? '从哪来' : '花在哪';
-  pane.querySelector('.stat-cats-total').textContent = total > 0 ? `共 ¥${fmtAmount(total)}` : '';
+  pane.querySelector('.stat-cats-total').textContent = total > 0 ? `共 ${formatStatAmount(total)}` : '';
   pane.querySelectorAll('.stat-cat-switch .type-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.statType === state.statsCatType);
   });
@@ -6074,8 +6513,8 @@ function budgetBarWidth(metric) {
 
 function budgetStatusText(metric) {
   return metric.over > 0
-    ? `超支 ¥${fmtAmount(metric.over)}`
-    : `剩余 ¥${fmtAmount(metric.remaining)}`;
+    ? `超支 ${formatStatAmount(metric.over)}`
+    : `剩余 ${formatStatAmount(metric.remaining)}`;
 }
 
 // 月度预算直接嵌在收支汇总卡里：收起只露总进度，点击再展开分类预算，
@@ -6089,7 +6528,7 @@ function renderStatBudgetCategories(progress) {
       </div>
       <div class="budget-progress-track"><i style="width:${budgetBarWidth(m)}%"></i></div>
       <div class="budget-progress-meta">
-        <span>¥${fmtAmount(m.spent)} / ¥${fmtAmount(m.budget)}</span>
+        <span>${formatStatAmount(m.spent)} / ${formatStatAmount(m.budget)}</span>
         <strong>${budgetStatusText(m)}</strong>
       </div>
     </div>`).join('');
@@ -6152,7 +6591,7 @@ function renderStatBudget(pane, range, records, budget) {
         </span>
         <span class="budget-progress-track"><i style="width:${budgetBarWidth(metric)}%"></i></span>
         <span class="stat-budget-strip-meta">
-          <span>已花 ¥${fmtAmount(metric.spent)} / 预算 ¥${fmtAmount(metric.budget)}</span>
+          <span>已花 ${formatStatAmount(metric.spent)} / 预算 ${formatStatAmount(metric.budget)}</span>
           <strong>${budgetStatusText(metric)}</strong>
         </span>
       </button>
@@ -6341,11 +6780,15 @@ function renderStatCats(pane, list, type, range) {
 
   const wrap = document.createElement('div');
   wrap.className = 'stat-chart';
+  const totalLabel = formatStatAmount(total);
+  const totalDensity = totalLabel.length >= 10
+    ? ' compact-2'
+    : (totalLabel.length >= 8 ? ' compact-1' : '');
   wrap.innerHTML = `
     <div class="stat-donut" style="background: conic-gradient(${stops})">
       <div class="stat-donut-hole">
         <span>${isIncome ? '收入' : '支出'}</span>
-        <b>¥${fmtAmount(total)}</b>
+        <b class="${totalDensity.trim()}">${totalLabel}</b>
       </div>
     </div>
     <div class="stat-legend"></div>`;
@@ -6360,7 +6803,7 @@ function renderStatCats(pane, list, type, range) {
       <span class="stat-legend-dot" style="background: var(${colors[i % colors.length]})"></span>
       <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
       <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
-      <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
+      <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${Core.fmtAmountCompact(c.amount)}</span>`;
     const children = c.isOther
       ? (c.memberItems || []).map((item) => ({
           name: item.name,
@@ -6383,7 +6826,7 @@ function renderStatCats(pane, list, type, range) {
         <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
         <span class="stat-legend-toggle" aria-hidden="true">›</span>
         <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
-        <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
+        <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${Core.fmtAmountCompact(c.amount)}</span>`;
       row.addEventListener('click', () => {
         state.statsExpandedCats[expandKey] = !state.statsExpandedCats[expandKey];
         renderStatCats(pane, list, type, range);
@@ -6395,7 +6838,7 @@ function renderStatCats(pane, list, type, range) {
         <span class="stat-legend-name">${escapeHtml(cat.icon)} ${escapeHtml(cat.name)}</span>
         <span class="stat-legend-toggle stat-legend-toggle-placeholder" aria-hidden="true"></span>
         <span class="stat-legend-ratio">${Math.round(c.ratio * 100)}%</span>
-        <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(c.amount)}</span>`;
+        <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${Core.fmtAmountCompact(c.amount)}</span>`;
       row.addEventListener('click', () => {
         jumpFromStats(range, c.name, isIncome, {
           categoryGroup: [],
@@ -6411,7 +6854,7 @@ function renderStatCats(pane, list, type, range) {
         subRow.innerHTML = `
           <span class="stat-legend-toggle stat-legend-child-mark" aria-hidden="true">↳</span>
           <span class="stat-legend-name">${escapeHtml(child.name)}</span>
-          <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${fmtAmount(child.amount)}</span>`;
+          <span class="stat-legend-amount${isIncome ? ' income' : ''}">${isIncome ? '+¥' : '¥'}${Core.fmtAmountCompact(child.amount)}</span>`;
         subRow.addEventListener('click', () => {
           if (child.isOtherMember) {
             jumpFromStats(range, child.name, isIncome);
@@ -6456,7 +6899,7 @@ function renderStatDays(pane, days) {
     const day = days[index];
     picker.innerHTML = `<span>${index === maxIndex ? '最高支出日' : '当天支出'}</span>
       <span class="stat-day-picker-result">
-        <b>${fmtDayShort(day.day)} · ¥${fmtAmount(day.expense)}</b>
+        <b>${fmtDayShort(day.day)} · ${formatStatAmount(day.expense)}</b>
         <button type="button" class="stat-day-jump"${day.expense > 0 ? '' : ' disabled'}>
           ${day.expense > 0 ? '查看明细 ›' : '无明细'}
         </button>
@@ -6473,12 +6916,12 @@ function renderStatDays(pane, days) {
       + (index === 0 ? ' edge-start' : '')
       + (index === days.length - 1 ? ' edge-end' : '');
     col.dataset.day = String(d.day);
-    col.title = `${fmtDayLabel(d.day)}：¥${fmtAmount(d.expense)}`;
-    col.setAttribute('aria-label', `${fmtDayShort(d.day)}支出${fmtAmount(d.expense)}元`);
+    col.title = `${fmtDayLabel(d.day)}：${formatStatAmount(d.expense)}`;
+    col.setAttribute('aria-label', `${fmtDayShort(d.day)}支出${Core.fmtAmountCompact(d.expense)}元`);
     const ratio = axisMax > 0 ? d.expense / axisMax : 0;
     col.style.setProperty('--value-bottom', `${ratio * 100}%`);
     col.innerHTML = `
-      <span class="stat-day-value${index === maxIndex ? ' max-value' : ''}">${d.expense > 0 ? `¥${fmtAmount(d.expense)}` : ''}</span>
+      <span class="stat-day-value${index === maxIndex ? ' max-value' : ''}">${d.expense > 0 ? formatStatAmount(d.expense) : ''}</span>
       <span class="stat-day-bar${d.expense > 0 ? '' : ' zero'}"></span>`;
     const bar = col.querySelector('.stat-day-bar');
     bar.style.height = `${d.expense > 0 ? Math.max(2, ratio * 100) : 0.8}%`;
@@ -6488,9 +6931,7 @@ function renderStatDays(pane, days) {
   });
   selectDay(maxIndex >= 0 ? maxIndex : 0);
 
-  const axisValue = (value) => value >= 10000
-    ? `¥${(value / 10000).toFixed(value >= 100000 ? 0 : 1).replace(/\.0$/, '')}万`
-    : `¥${fmtAmount(value)}`;
+  const axisValue = (value) => formatStatAmount(value);
   yAxis.innerHTML = axisMax > 0
     ? `<span style="top:0">${axisValue(axisMax)}</span>
        <span style="top:50%">${axisValue(axisMax / 2)}</span>
@@ -6514,7 +6955,7 @@ function renderStatDays(pane, days) {
   if (average > 0 && axisMax > 0) {
     const ratio = Math.max(0, Math.min(1, average / axisMax));
     averageLine.style.top = `${24 + (1 - ratio) * 126}px`;
-    averageLine.querySelector('span').textContent = `日均 ¥${fmtAmount(average)}`;
+    averageLine.querySelector('span').textContent = `日均 ${formatStatAmount(average)}`;
     averageLine.classList.toggle('label-left', maxIndex > (days.length - 1) / 2);
     averageLine.classList.remove('hidden');
   }
@@ -6526,7 +6967,7 @@ function renderStatDays(pane, days) {
   left.textContent = days.length > 1 ? `${label(first)}–${label(last)}` : label(first);
   const right = document.createElement('span');
   right.textContent = max > 0
-    ? `共 ${days.length} 天 · 最高 ${fmtDayShort(days[maxIndex].day)} ¥${fmtAmount(max)}`
+    ? `共 ${days.length} 天 · 最高 ${fmtDayShort(days[maxIndex].day)} ${formatStatAmount(max)}`
     : `共 ${days.length} 天 · 暂无支出`;
   footer.appendChild(left);
   footer.appendChild(right);
@@ -8600,6 +9041,10 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     // 绑定分类管理弹窗按钮
     $('#cat-modal-cancel').addEventListener('click', closeCategoryModal);
     $('#cat-modal-confirm').addEventListener('click', handleSaveCategory);
+    $('#cat-password-toggle').addEventListener('click', () => {
+      state.editingCatPassword = !state.editingCatPassword;
+      syncCatPasswordToggle();
+    });
     // 手动输入图标时，同步网格里的选中态
     $('#cat-icon-input').addEventListener('input', (e) => syncIconHighlight(e.target.value.trim()));
     // 添加/编辑/删除分类由 #page-mine 上的事件委托处理，这里不再重复绑定

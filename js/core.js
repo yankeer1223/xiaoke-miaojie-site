@@ -46,6 +46,82 @@
     return Number(n).toFixed(2).replace(/\.00$/, '');
   }
 
+  // 统计页的紧凑金额：1 万起用「万」、1 亿起用「亿」，固定保留两位小数。
+  // 只给统计展示用；明细、输入和备份仍走 fmtAmount，金额本身不变。
+  function fmtAmountCompact(n) {
+    const value = Number(n) || 0;
+    const abs = Math.abs(value);
+    const sign = value < 0 ? '-' : '';
+    if (abs >= 100000000) return `${sign}${(abs / 100000000).toFixed(2)}亿`;
+    if (abs >= 10000) return `${sign}${(abs / 10000).toFixed(2)}万`;
+    return `${sign}${fmtAmount(abs)}`;
+  }
+
+  // v182：系统自带「密码」分类退场。老版本里只有带 passwordForm 或原名「密码」的
+  // 顺手记顶级分类会触发密码表单；用户新建的密码分类会带 customPassword 标记。
+  function isLegacySystemPasswordCategory(cat) {
+    if (!cat || (cat.type || 'expense') !== 'note' || cat.parent) return false;
+    // v182 之后新建/编辑过的顺手记分类会显式写 true / false；
+    // 只有老数据里“没这个标记”的才可能是系统自带的旧密码分类。
+    if (cat.customPassword === true || cat.customPassword === false) return false;
+    return cat.passwordForm === true || cat.name === '密码';
+  }
+
+  // 把旧系统密码分类里的记录迁到用户自己的密码分类。纯函数只决定要做什么，
+  // 数据库层会在同一个事务里创建分类、改记录、删旧分类，避免只迁一半。
+  function passwordCategoryMigrationPlan(categories, notes) {
+    const cats = Array.isArray(categories) ? categories : [];
+    const rows = Array.isArray(notes) ? notes : [];
+    const legacy = cats.filter(isLegacySystemPasswordCategory);
+    if (!legacy.length) return null;
+
+    const legacyNames = new Set(legacy.map((c) => c.name));
+    const affected = rows.filter((row) => row && legacyNames.has(row.category));
+    const existingCustom = cats.find((c) => c
+      && (c.type || 'expense') === 'note'
+      && !c.parent
+      && c.passwordForm === true
+      && c.customPassword === true);
+
+    let targetName = '';
+    let createCategory = null;
+    if (affected.length) {
+      if (existingCustom) {
+        targetName = existingCustom.name;
+      } else {
+        const topNoteCats = cats.filter((c) => c && (c.type || 'expense') === 'note' && !c.parent);
+        const taken = new Set(topNoteCats.map((c) => c.name));
+        let candidate = '我的密码';
+        let suffix = 2;
+        while (taken.has(candidate)) {
+          candidate = `我的密码 ${suffix}`;
+          suffix += 1;
+        }
+        const legacyOrder = legacy
+          .map((c) => Number(c.order))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        const maxOrder = topNoteCats.reduce((max, c) => Math.max(max, Number(c.order) || 0), 0);
+        createCategory = {
+          name: candidate,
+          icon: '🔐',
+          keywords: [],
+          order: legacyOrder.length ? Math.min(...legacyOrder) : maxOrder + 1,
+          type: 'note',
+          passwordForm: true,
+          customPassword: true,
+        };
+        targetName = candidate;
+      }
+    }
+
+    return {
+      legacyCategoryIds: legacy.map((c) => c.id),
+      targetName,
+      createCategory,
+      affectedNoteIds: affected.map((row) => row.id),
+    };
+  }
+
   // 顺手记行内复制：完整内容按 标题 → 正文 / 清单项目 → 备注 拼接，跳过空项
   function noteCopyText(note) {
     const n = note || {};
@@ -1319,6 +1395,9 @@
     escapeHtml,
     fmtTime,
     fmtAmount,
+    fmtAmountCompact,
+    isLegacySystemPasswordCategory,
+    passwordCategoryMigrationPlan,
     noteCopyText,
     noteBodyCopyText,
     dayKey,
