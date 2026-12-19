@@ -5571,7 +5571,6 @@ const calState = {
   start: 0,
   end: 0,
   mode: 'day',       // 'year' | 'month' | 'day'
-  activeSide: 'start',
   jumpOpen: false,
 };
 let dateSheetFromFilter = false;
@@ -5633,7 +5632,6 @@ function resetRangeCalendarState(start, end) {
   calState.year = base.getFullYear();
   calState.month = base.getMonth();
   calState.gridYear = calState.year;
-  calState.activeSide = 'start';
   calState.jumpOpen = false;
   calDraftTouched = false;
 }
@@ -5804,22 +5802,17 @@ function syncCalendarSelection() {
     return;
   }
 
-  const slots = $('#date-range-slots');
-  if (slots) slots.classList.toggle('hidden', calState.mode === 'day');
-  const startBtn = $('#range-start-btn');
-  const endBtn = $('#range-end-btn');
-  if (startBtn) startBtn.classList.toggle('active', calState.activeSide === 'start');
-  if (endBtn) endBtn.classList.toggle('active', calState.activeSide === 'end');
+  const unit = calState.mode === 'year' ? '年份' : (calState.mode === 'month' ? '月份' : '日期');
 
   if (!calState.start) {
-    title.textContent = '选择日期范围';
+    title.textContent = `选择开始${unit}`;
     ok.disabled = true;
     ok.textContent = '确定';
     return;
   }
   if (!calState.end) {
-    title.textContent = `${calendarBoundLabel(calState.start, calState.mode)} · 再选结束`;
-    ok.disabled = false;
+    title.textContent = `${calendarBoundLabel(calState.start, calState.mode)} → 请选择结束${unit}`;
+    ok.disabled = true;
     ok.textContent = '确定';
     return;
   }
@@ -5887,12 +5880,11 @@ function renderDayCalendar() {
   renderCalJump();
 }
 
-function setCalendarYear(year) {
+function pickRangeYear(year) {
   const chosen = yearRangeTimestamps(year);
-  if (calState.activeSide === 'start' || !calState.start) {
+  if (!calState.start || calState.end) {
     calState.start = chosen.start;
-    if (!calState.end || calState.end < chosen.start) calState.end = chosen.end;
-    calState.activeSide = 'end';
+    calState.end = 0;
   } else if (calState.start && chosen.end < calState.start) {
     const oldStartYear = new Date(calState.start).getFullYear();
     calState.start = chosen.start;
@@ -5903,15 +5895,15 @@ function setCalendarYear(year) {
   calState.year = year;
   calState.month = 0;
   calState.gridYear = year;
+  calDraftTouched = true;
   renderCalendar();
 }
 
-function setCalendarMonth(year, month) {
+function pickRangeMonth(year, month) {
   const chosen = monthRangeTimestamps(year, month);
-  if (calState.activeSide === 'start' || !calState.start) {
+  if (!calState.start || calState.end) {
     calState.start = chosen.start;
-    if (!calState.end || calState.end < chosen.start) calState.end = chosen.end;
-    calState.activeSide = 'end';
+    calState.end = 0;
   } else if (calState.start && chosen.end < calState.start) {
     const oldStart = new Date(calState.start);
     calState.start = chosen.start;
@@ -5922,6 +5914,7 @@ function setCalendarMonth(year, month) {
   calState.year = year;
   calState.month = month;
   calState.gridYear = year;
+  calDraftTouched = true;
   renderCalendar();
 }
 
@@ -6007,17 +6000,8 @@ $('#date-granularity').addEventListener('click', (e) => {
   if (!btn) return;
   calState.mode = btn.dataset.dateMode;
   calState.jumpOpen = false;
-  const base = calState.activeSide === 'start' ? calState.start : (calState.end || calState.start);
+  const base = calState.start || calState.end;
   if (base) calState.gridYear = new Date(base).getFullYear();
-  renderCalendar();
-});
-
-$('#range-start-btn').addEventListener('click', () => {
-  calState.activeSide = 'start';
-  renderCalendar();
-});
-$('#range-end-btn').addEventListener('click', () => {
-  calState.activeSide = 'end';
   renderCalendar();
 });
 
@@ -6026,10 +6010,10 @@ $('#cal-grid-options').addEventListener('click', (e) => {
   if (!btn || btn.disabled) return;
   const year = Number(btn.dataset.year);
   if (calState.mode === 'year') {
-    setCalendarYear(year);
+    pickRangeYear(year);
     return;
   }
-  if (calState.mode === 'month') setCalendarMonth(year, Number(btn.dataset.month));
+  if (calState.mode === 'month') pickRangeMonth(year, Number(btn.dataset.month));
 });
 
 $('#cal-grid-prev').addEventListener('click', () => {
