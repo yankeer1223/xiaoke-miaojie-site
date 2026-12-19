@@ -5980,6 +5980,8 @@ function renderDateGrid() {
 
 function renderCalendar() {
   const rangeMode = isRangeDateSheet();
+  const dateBox = document.querySelector('#date-sheet .date-box');
+  if (dateBox) dateBox.classList.toggle('range-mode', rangeMode);
   $('#date-range-tools').classList.toggle('hidden', !rangeMode);
   $('#cal-today').classList.toggle('hidden', rangeMode);
   if (rangeMode) {
@@ -6467,8 +6469,25 @@ function renderStatsPane(range, records, budget) {
     isIncome ? 'income' : 'expense',
     range
   );
+  let chartFrom = null;
+  let chartTo = null;
+  if (range === 'day') {
+    chartFrom = dayKey(state.statsDay);
+    chartTo = dayKey(state.statsEndDay || state.statsDay);
+  } else {
+    const win = Core.rangeWindow(range, Date.now());
+    chartFrom = win.from == null ? null : dayKey(win.from);
+    chartTo = dayKey(win.to == null ? Date.now() : win.to);
+  }
+  const spanDays = chartFrom != null && chartTo != null
+    ? Math.max(1, Math.round((chartTo - chartFrom) / LOCAL_DAY_MS) + 1)
+    : s.byDay.length;
   pane.querySelector('.stat-days-section').classList.toggle('hidden', singleDay);
-  renderStatDays(pane, s.byDay);
+  renderStatDays(pane, s.byDay, {
+    from: chartFrom,
+    to: chartTo,
+    spanDays,
+  });
 }
 
 async function renderStats() {
@@ -6648,13 +6667,13 @@ function finishDetailJump() {
   }));
 }
 
-function jumpToExpenseDay(dayTs) {
+function jumpToExpenseDay(dayTs, endTs = dayTs) {
   storeActiveDetailFilter();
   state.detailType = 'expense';
   state.detailTypeManual = true;
   state.detailRange = 'day';
   state.detailDay = dayKey(dayTs);
-  state.detailEndDay = state.detailDay;
+  state.detailEndDay = dayKey(endTs);
   state.detailCategory = '';
   state.detailSubcategory = '';
   state.detailCategoryGroup = [];
@@ -6781,9 +6800,9 @@ function renderStatCats(pane, list, type, range) {
   const wrap = document.createElement('div');
   wrap.className = 'stat-chart';
   const totalLabel = formatStatAmount(total);
-  const totalDensity = totalLabel.length >= 10
+  const totalDensity = totalLabel.length >= 9
     ? ' compact-2'
-    : (totalLabel.length >= 8 ? ' compact-1' : '');
+    : (totalLabel.length >= 7 ? ' compact-1' : '');
   wrap.innerHTML = `
     <div class="stat-donut" style="background: conic-gradient(${stops})">
       <div class="stat-donut-hole">
@@ -6871,7 +6890,7 @@ function renderStatCats(pane, list, type, range) {
   box.appendChild(wrap);
 }
 
-function renderStatDays(pane, days) {
+function renderStatDays(pane, days, meta = {}) {
   const box = pane.querySelector('.stat-days');
   const footer = pane.querySelector('.stat-days-footer');
   const picker = pane.querySelector('.stat-days-picker');
@@ -6879,6 +6898,7 @@ function renderStatDays(pane, days) {
   const xAxis = pane.querySelector('.stat-days-x-axis');
   const grid = pane.querySelector('.stat-days-grid');
   const averageLine = pane.querySelector('.stat-days-average');
+  const sectionTitle = pane.querySelector('.stat-days-section .stat-section-title');
   box.innerHTML = '';
   footer.innerHTML = '';
   picker.innerHTML = '';
@@ -6886,38 +6906,70 @@ function renderStatDays(pane, days) {
   xAxis.innerHTML = '';
   grid.innerHTML = '';
   averageLine.classList.add('hidden');
-  if (!days.length) return;
+  const spanDays = Number(meta.spanDays) || (Array.isArray(days) ? days.length : 0);
+  const useMonths = spanDays > 45 && meta.from != null && meta.to != null;
+  const series = useMonths
+    ? Core.monthlyExpenseSeries(days, meta.from, meta.to)
+    : (Array.isArray(days) ? days : []).map((row) => ({ ...row, isMonth: false }));
+  if (!series.length) return;
 
-  const metrics = Core.dayChartMetrics(days);
+  if (sectionTitle) sectionTitle.textContent = useMonths ? '每月花了多少' : '每天花了多少';
+  const metrics = Core.dayChartMetrics(series);
   const { max, maxIndex, average, axisMax } = metrics;
+  const first = new Date(series[0].day);
+  const last = new Date(series[series.length - 1].day);
+  const sameYear = first.getFullYear() === last.getFullYear();
+  const monthPointLabel = (ts) => {
+    const d = new Date(ts);
+    return sameYear
+      ? `${d.getMonth() + 1}月`
+      : `${d.getFullYear()}年${d.getMonth() + 1}月`;
+  };
+  const pointLabel = (ts) => (useMonths ? monthPointLabel(ts) : fmtDayShort(ts));
   box.classList.remove('show-values');
-  box.setAttribute('aria-label', '每日支出柱状图，点按日柱查看金额');
+  box.classList.toggle('monthly', useMonths);
+  box.setAttribute('aria-label', useMonths
+    ? '每月支出柱状图，点按月份查看金额'
+    : '每日支出柱状图，点按日柱查看金额');
   const cols = [];
 
   const selectDay = (index) => {
     cols.forEach((col, i) => col.classList.toggle('active', i === index));
-    const day = days[index];
-    picker.innerHTML = `<span>${index === maxIndex ? '最高支出日' : '当天支出'}</span>
+    const item = series[index];
+    const lead = index === maxIndex
+      ? (useMonths ? '最高支出月' : '最高支出日')
+      : (useMonths ? '当月支出' : '当天支出');
+    picker.innerHTML = `<span>${lead}</span>
       <span class="stat-day-picker-result">
-        <b>${fmtDayShort(day.day)} · ${formatStatAmount(day.expense)}</b>
-        <button type="button" class="stat-day-jump"${day.expense > 0 ? '' : ' disabled'}>
-          ${day.expense > 0 ? '查看明细 ›' : '无明细'}
+        <b>${pointLabel(item.day)} · ${formatStatAmount(item.expense)}</b>
+        <button type="button" class="stat-day-jump"${item.expense > 0 ? '' : ' disabled'}>
+          ${item.expense > 0 ? '查看明细 ›' : '无明细'}
         </button>
       </span>`;
     const jump = picker.querySelector('.stat-day-jump');
-    if (jump && day.expense > 0) jump.addEventListener('click', () => jumpToExpenseDay(day.day));
+    if (jump && item.expense > 0) {
+      jump.addEventListener('click', () => jumpToExpenseDay(
+        item.day,
+        useMonths ? item.endDay : item.day
+      ));
+    }
   };
 
-  days.forEach((d, index) => {
+  series.forEach((d, index) => {
     const col = document.createElement('button');
     col.type = 'button';
     col.className = 'stat-day-col'
       + (index === maxIndex ? ' max' : '')
       + (index === 0 ? ' edge-start' : '')
-      + (index === days.length - 1 ? ' edge-end' : '');
+      + (index === series.length - 1 ? ' edge-end' : '');
     col.dataset.day = String(d.day);
-    col.title = `${fmtDayLabel(d.day)}：${formatStatAmount(d.expense)}`;
-    col.setAttribute('aria-label', `${fmtDayShort(d.day)}支出${Core.fmtAmountCompact(d.expense)}元`);
+    col.dataset.granularity = useMonths ? 'month' : 'day';
+    col.title = useMonths
+      ? `${d.year}年${d.month}月：${formatStatAmount(d.expense)}`
+      : `${fmtDayLabel(d.day)}：${formatStatAmount(d.expense)}`;
+    col.setAttribute('aria-label', useMonths
+      ? `${d.year}年${d.month}月支出${Core.fmtAmountCompact(d.expense)}元`
+      : `${fmtDayShort(d.day)}支出${Core.fmtAmountCompact(d.expense)}元`);
     const ratio = axisMax > 0 ? d.expense / axisMax : 0;
     col.style.setProperty('--value-bottom', `${ratio * 100}%`);
     col.innerHTML = `
@@ -6938,15 +6990,35 @@ function renderStatDays(pane, days) {
        <span style="bottom:0">¥0</span>`
     : '<span style="bottom:0">¥0</span>';
 
-  const xIndexes = days.length <= 7
-    ? days.map((_, index) => index)
-    : [0, Math.floor((days.length - 1) / 2), days.length - 1];
+  let xIndexes;
+  if (useMonths) {
+    const canShowAll = series.length <= 12 && window.innerWidth > 360;
+    const maxLabels = canShowAll ? series.length : Math.min(6, series.length);
+    if (series.length <= maxLabels) {
+      xIndexes = series.map((_, index) => index);
+    } else {
+      xIndexes = Array.from({ length: maxLabels }, (_, i) =>
+        Math.round(i * (series.length - 1) / Math.max(1, maxLabels - 1)));
+      xIndexes = Array.from(new Set(xIndexes));
+    }
+  } else {
+    xIndexes = series.length <= 7
+      ? series.map((_, index) => index)
+      : [0, Math.floor((series.length - 1) / 2), series.length - 1];
+  }
   xIndexes.forEach((index, labelIndex) => {
     const span = document.createElement('span');
-    span.textContent = days.length <= 7
-      ? String(new Date(days[index].day).getDate())
-      : fmtDayShort(days[index].day);
-    span.style.left = `${index / Math.max(1, days.length - 1) * 100}%`;
+    if (useMonths) {
+      const d = new Date(series[index].day);
+      span.textContent = (sameYear && series.length <= 12)
+        ? `${d.getMonth() + 1}月`
+        : `${String(d.getFullYear()).slice(-2)}/${d.getMonth() + 1}`;
+    } else {
+      span.textContent = series.length <= 7
+        ? String(new Date(series[index].day).getDate())
+        : fmtDayShort(series[index].day);
+    }
+    span.style.left = `${index / Math.max(1, series.length - 1) * 100}%`;
     if (index === 0) span.style.transform = 'none';
     else if (labelIndex === xIndexes.length - 1) span.style.transform = 'translateX(-100%)';
     xAxis.appendChild(span);
@@ -6955,20 +7027,32 @@ function renderStatDays(pane, days) {
   if (average > 0 && axisMax > 0) {
     const ratio = Math.max(0, Math.min(1, average / axisMax));
     averageLine.style.top = `${24 + (1 - ratio) * 126}px`;
-    averageLine.querySelector('span').textContent = `日均 ${formatStatAmount(average)}`;
-    averageLine.classList.toggle('label-left', maxIndex > (days.length - 1) / 2);
+    averageLine.querySelector('span').textContent =
+      `${useMonths ? '月均' : '日均'} ${formatStatAmount(average)}`;
+    averageLine.classList.toggle('label-left', maxIndex > (series.length - 1) / 2);
     averageLine.classList.remove('hidden');
   }
 
-  const first = new Date(days[0].day);
-  const last = new Date(days[days.length - 1].day);
-  const label = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+  const dayLabel = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
   const left = document.createElement('span');
-  left.textContent = days.length > 1 ? `${label(first)}–${label(last)}` : label(first);
   const right = document.createElement('span');
-  right.textContent = max > 0
-    ? `共 ${days.length} 天 · 最高 ${fmtDayShort(days[maxIndex].day)} ${formatStatAmount(max)}`
-    : `共 ${days.length} 天 · 暂无支出`;
+  if (useMonths) {
+    const startText = `${first.getFullYear()}年${first.getMonth() + 1}月`;
+    const endText = sameYear
+      ? `${last.getMonth() + 1}月`
+      : `${last.getFullYear()}年${last.getMonth() + 1}月`;
+    left.textContent = series.length > 1 ? `${startText}–${endText}` : startText;
+    right.textContent = max > 0
+      ? `共 ${series.length} 个月 · 最高 ${pointLabel(series[maxIndex].day)} ${formatStatAmount(max)}`
+      : `共 ${series.length} 个月 · 暂无支出`;
+  } else {
+    left.textContent = series.length > 1
+      ? `${dayLabel(first)}–${dayLabel(last)}`
+      : dayLabel(first);
+    right.textContent = max > 0
+      ? `共 ${series.length} 天 · 最高 ${fmtDayShort(series[maxIndex].day)} ${formatStatAmount(max)}`
+      : `共 ${series.length} 天 · 暂无支出`;
+  }
   footer.appendChild(left);
   footer.appendChild(right);
 }

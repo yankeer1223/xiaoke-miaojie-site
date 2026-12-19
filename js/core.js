@@ -617,6 +617,48 @@
     };
   }
 
+  // 长周期的趋势图按月聚合：保留起止范围内的每个自然月（没有支出的月份补 0），
+  // 这样一年显示 12 根柱，而不是 365 根几乎点不到的细柱。
+  function monthlyExpenseSeries(days, fromTs, toTs) {
+    const byMonth = new Map();
+    (Array.isArray(days) ? days : []).forEach((item) => {
+      if (!item) return;
+      const d = new Date(item.day);
+      const key = d.getFullYear() * 12 + d.getMonth();
+      const value = Math.max(0, Number(item.expense) || 0);
+      byMonth.set(key, (byMonth.get(key) || 0) + value);
+    });
+
+    const startTs = dayKey(fromTs == null ? Date.now() : fromTs);
+    const endTs = dayKey(toTs == null ? startTs : toTs);
+    const lo = Math.min(startTs, endTs);
+    const hi = Math.max(startTs, endTs);
+    const first = new Date(lo);
+    const last = new Date(hi);
+    let year = first.getFullYear();
+    let month = first.getMonth();
+    const endYear = last.getFullYear();
+    const endMonth = last.getMonth();
+    const out = [];
+
+    while ((year < endYear || (year === endYear && month <= endMonth)) && out.length < 2400) {
+      out.push({
+        day: new Date(year, month, 1).getTime(),
+        endDay: new Date(year, month + 1, 0).getTime(),
+        year,
+        month: month + 1,
+        expense: byMonth.get(year * 12 + month) || 0,
+        isMonth: true,
+      });
+      month += 1;
+      if (month > 11) {
+        month = 0;
+        year += 1;
+      }
+    }
+    return out;
+  }
+
   /* ---------- 备份提醒 ---------- */
   // 只计算“该不该提醒”，不读存储，方便单测。
   function backupReminderState({
@@ -1428,6 +1470,7 @@
     groupBy,
     summarize,
     dayChartMetrics,
+    monthlyExpenseSeries,
     backupReminderState,
     monthWindow,
     budgetMetric,
