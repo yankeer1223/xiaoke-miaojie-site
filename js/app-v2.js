@@ -565,6 +565,15 @@ function bootStep(s) {
 }
 bootStep('脚本已加载');
 
+// 轻量启动计时：只留在内存里，诊断首屏慢在哪一步；不参与业务逻辑。
+function markBootTiming(name) {
+  try {
+    const base = Number(window.__mjBootStartedAt) || performance.now();
+    window.__mjBootTiming = window.__mjBootTiming || {};
+    window.__mjBootTiming[name] = Math.round((performance.now() - base) * 10) / 10;
+  } catch (err) { /* 环境不支持 performance 时忽略 */ }
+}
+
 function openDB() {
   if (dbPromise) return dbPromise;
   if (typeof indexedDB === 'undefined' || !indexedDB || !indexedDB.open) {
@@ -642,6 +651,14 @@ function dbGetAll(store) {
     const t = d.transaction(store, 'readonly');
     const req = t.objectStore(store).getAll();
     req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }));
+}
+function dbCount(store) {
+  return withDb((d) => new Promise((resolve, reject) => {
+    const t = d.transaction(store, 'readonly');
+    const req = t.objectStore(store).count();
+    req.onsuccess = () => resolve(Number(req.result) || 0);
     req.onerror = () => reject(req.error);
   }));
 }
@@ -7097,7 +7114,8 @@ async function checkReminders() {
     for (const n of due) await dbPut('notes', { ...n, remindDone: true });
     showRemindBanner(due);
     notifySystem(due);
-    await renderDetail();
+    // 明细没打开时不必为了提醒去重画 4 个隐藏 Tab；下次进明细会自然重读。
+    if ($('#page-detail').classList.contains('active')) await renderDetail();
   } catch (err) {
     console.error('检查提醒失败', err);
   }
@@ -8991,6 +9009,8 @@ async function renderMine() {
   const bills = bookEntries(billsAll, state.currentBookId);
   const notes = notesAll;
   updateMineCounts(bills.length, notes.length);
+  const verEl = $('#mine-version');
+  if (verEl) verEl.textContent = BUILD_VERSION;
   await renderCategories({ bills, notes }); // 这里会先把分类读进来，再算数量
   $('#mine-cat-summary').textContent =
     `支出 ${topCatsOfKind('expense').length} · 收入 ${topCatsOfKind('income').length} · 顺手记 ${topCatsOfType('note').length}`;
@@ -9027,24 +9047,34 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
 (async function init() {
   try {
     bootStep('init 开始');
+    markBootTiming('init-start');
     await openDB();
+    markBootTiming('db-open');
 
     // 体检：这个来源下一个字都没有的话，明确说出来。
     // 否则页面看着就是"空的"，分不清是"数据丢了"还是"本来就打开的是另一份"。
-    const [rawBills, rawNotes, rawCats] = await Promise.all([
-      dbGetAll('records'), dbGetAll('notes'), dbGetAll('categories'),
+    const [billCount, noteCount, catCount] = await Promise.all([
+      dbCount('records'), dbCount('notes'), dbCount('categories'),
     ]);
-    if (!rawBills.length && !rawNotes.length && !rawCats.length) {
+    markBootTiming('empty-check');
+    if (!billCount && !noteCount && !catCount) {
       showInfo('这个浏览器里还没有任何记录 —— 说明这份数据是空的。'
         + '如果你之前在别的地方记过账（比如手机上的那个地址、或者另一个浏览器），'
         + '那边的数据不会出现在这里。');
     }
 
-    await loadBooks();
-    await loadCategories(); // 加载分类数据
+    // 账本与分类互不依赖，并行读取；分类必须在 foldPending 前就绪。
+    await Promise.all([loadBooks(), loadCategories()]);
+    markBootTiming('catalog-ready');
 
     // 老数据里的「待分类」并进记账（只搬一次，见 foldPendingIntoRecords 的说明）
     await foldPendingIntoRecords();
+    markBootTiming('pending-folded');
+
+    // 记录页页头需要当前账本余额；只读一次 records，顺手记和明细 DOM 都不在首屏处理。
+    const startupBills = await dbGetAll('records');
+    updateBookBalances(startupBills);
+    markBootTiming('balance-ready');
 
     // 账本切换、管理与选择弹层
     document.querySelectorAll('[data-book-picker]').forEach((btn) => {
@@ -9228,13 +9258,13 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     syncNotifyState();
     syncTestReminderState();
 
-    // 首次进入先把明细页渲染一遍（角标、我的页条数都靠它初始化）
-    await renderDetail();
     // 冷启动固定进入「记录 → 支出」，不沿用上次离开的页面或记录子分类。
     state.recordGroup = 'expense';
     renderTagRows(); // 记录页的快捷分类标签
+    markBootTiming('record-ready');
+    const verEl = $('#mine-version');
+    if (verEl) verEl.textContent = BUILD_VERSION;
     returnToRecordExpense();
-    startReminderWatcher(); // 到点提醒
 
     // 点弹窗遮罩关闭
     document.querySelectorAll('.modal').forEach((m) => {
@@ -9259,13 +9289,18 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     syncFilterSheet();
     backupTrackingReady = true;
     ensurePersistentStorage().catch(() => {});
-    scheduleBackupReminderCheck(1400);
+    scheduleBackupReminderCheck(3200);
     clearTimeout(window.__mjBootSlowTimer);
     // 只留 140ms 防闪屏；以前固定等 650ms，会把已经初始化完的应用白白拖慢半秒。
     const minSplashMs = 140;
     const elapsed = performance.now() - (Number(window.__mjBootStartedAt) || performance.now());
     setTimeout(() => {
-      const ready = () => document.documentElement.classList.add('app-ready');
+      const ready = () => {
+        document.documentElement.classList.add('app-ready');
+        markBootTiming('app-ready');
+        // 提醒Watcher会读取笔记；等首屏真正可见后再开始，避免和启动抢 IndexedDB。
+        setTimeout(startReminderWatcher, 700);
+      };
       if (typeof window.requestAnimationFrame === 'function') {
         requestAnimationFrame(() => requestAnimationFrame(ready));
       } else {
