@@ -6,17 +6,27 @@
  * 所以想装到手机上，必须通过本地服务器或部署到网上，不能直接双击 index.html。
  *
  * 策略：
- * - HTML / JS / CSS：网络优先，保证在线时拿到最新代码；
- * - /icons/ 图片：缓存优先、后台更新，避免弱网下已缓存的猫图还要等网络。
+ * - 页面打开：缓存优先；带 ?v= 的升级跳转直接走网络，版本更新由自动检查触发；
+ * - 版本化 JS / CSS：缓存优先（版本变化时 URL 本来就变了，不会串版本）；
+ * - /icons/ 图片：缓存优先，未命中时才联网；
+ * - 其余同源请求：网络优先，失败时回退缓存。
  */
-const CACHE = 'xiaoke-miaojia-v185';
+const CACHE = 'xiaoke-miaojia-v186';
+const SCOPE = self.registration.scope;
+const INDEX_URL = new URL('./index.html', SCOPE).href;
 
-// 这些是"骨架"，装的时候先塞进缓存，保证断网也能打开
+// 完整运行骨架：安装时一次放好，断网也能直接打开记录页。
 const CORE = [
-  './',
   './index.html',
-  './manifest.json',
+  './manifest.json?v=186',
+  './css/style.css?v=186',
+  './js/core.js?v=186',
+  './js/app-v2.js?v=186',
   './icons/xiaoke-ip-idle.png',
+  './icons/xiaoke-ip-cheer.png',
+  './icons/xiaoke-ip-sleep.png',
+  './icons/xiaoke-ip-think.png',
+  './icons/xiaoke-ip-write.png',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -25,50 +35,105 @@ const CORE = [
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    caches.open(CACHE).then((cache) => Promise.all(CORE.map((url) => {
-      const target = new URL(url, self.location.href).href;
-      return fetch(target, { cache: 'reload' })
-        .then((res) => {
-          if (!res || !res.ok) throw new Error('预缓存失败：' + url);
-          return cache.put(target, res);
-        });
-    }))).then(() => self.skipWaiting())
+    caches.open(CACHE)
+      .then((cache) => Promise.all(CORE.map(async (url) => {
+        const target = new URL(url, SCOPE).href;
+        const res = await fetch(target, { cache: 'reload' });
+        if (!res || !res.ok) throw new Error('预缓存失败：' + url);
+        await cache.put(target, res);
+      })))
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
 
+function isAppNavigation(req, url) {
+  return req.mode === 'navigate'
+    || url.pathname.endsWith('/')
+    || url.pathname.endsWith('/index.html');
+}
+
+async function cacheFirst(req) {
+  const cache = await caches.open(CACHE);
+  const cached = await cache.match(req);
+  if (cached) return cached;
+  try {
+    const res = await fetch(req);
+    if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
+    return res;
+  } catch (err) {
+    return Response.error();
+  }
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
-  // 只管同源的，别去碰第三方
   if (!req.url.startsWith(self.location.origin)) return;
-  // 自动更新检查用的 no-store 请求直接走网络，不写进缓存（否则每次检查都多一条）
+  // 版本检查本身就是探测网络，不经过缓存，也不写缓存
   if (req.cache === 'no-store') return;
 
   const url = new URL(req.url);
+
+  if (isAppNavigation(req, url)) {
+    // 自动更新跳转带 ?v=新版本&t=时间：必须联网拿新 HTML，避免旧缓存把升级卡住
+    if (url.searchParams.has('v') || url.searchParams.has('t')) {
+      e.respondWith((async () => {
+        const cache = await caches.open(CACHE);
+        try {
+          return await fetch(req);
+        } catch (err) {
+          return (await cache.match(INDEX_URL)) || Response.error();
+        }
+      })());
+      return;
+    }
+
+    // 普通打开：直接用本地页面，不在后台偷偷拉网；
+    // 版本更新交给 SW 替换缓存 + 页面内版本检查跳转，避免旧缓存和新 HTML 串版本。
+    e.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      const cached = await cache.match(INDEX_URL);
+      if (cached) return cached;
+      try {
+        const res = await fetch(req);
+        if (res && res.ok) cache.put(INDEX_URL, res.clone()).catch(() => {});
+        return res;
+      } catch (err) {
+        return Response.error();
+      }
+    })());
+    return;
+  }
+
   if (url.pathname.includes('/icons/')) {
     e.respondWith((async () => {
       const cache = await caches.open(CACHE);
       const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (!res || !res.ok) return res;
-          return cache.put(req, res.clone()).catch(() => {}).then(() => res);
-        })
-        .catch(() => null);
-      if (cached) {
-        e.waitUntil(network);
-        return cached;
+      if (cached) return cached;
+      try {
+        const res = await fetch(req);
+        if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
+        return res;
+      } catch (err) {
+        return Response.error();
       }
-      return (await network) || Response.error();
     })());
+    return;
+  }
+
+  // 版本化 JS / CSS / manifest 直接走缓存，不再让每次启动等网络
+  const isCodeOrManifest = /\.(?:css|js)$/.test(url.pathname)
+    || url.pathname.endsWith('/manifest.json');
+  if (isCodeOrManifest && url.searchParams.has('v')) {
+    e.respondWith(cacheFirst(req));
     return;
   }
 
@@ -77,13 +142,11 @@ self.addEventListener('fetch', (e) => {
       .then((res) => {
         if (res && res.ok) {
           const clone = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, clone));
+          caches.open(CACHE).then((cache) => cache.put(req, clone)).catch(() => {});
         }
         return res;
       })
-      .catch(() =>
-        // 断网了：忽略 ?v= 这类查询参数去找缓存，否则改了版本号就找不到旧缓存
-        caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('./index.html'))
-      )
+      .catch(() => caches.match(req, { ignoreSearch: true })
+        .then((hit) => hit || caches.match(INDEX_URL)))
   );
 });

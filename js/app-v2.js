@@ -9261,10 +9261,17 @@ try { registerServiceWorker(); } catch (err) { console.warn('Service Worker 初�
     ensurePersistentStorage().catch(() => {});
     scheduleBackupReminderCheck(1400);
     clearTimeout(window.__mjBootSlowTimer);
-    const minSplashMs = 650;
+    // 只留 140ms 防闪屏；以前固定等 650ms，会把已经初始化完的应用白白拖慢半秒。
+    const minSplashMs = 140;
     const elapsed = performance.now() - (Number(window.__mjBootStartedAt) || performance.now());
-    setTimeout(() => document.documentElement.classList.add('app-ready'),
-      Math.max(0, minSplashMs - elapsed));
+    setTimeout(() => {
+      const ready = () => document.documentElement.classList.add('app-ready');
+      if (typeof window.requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => requestAnimationFrame(ready));
+      } else {
+        ready();
+      }
+    }, Math.max(0, minSplashMs - elapsed));
   } catch (err) {
     console.error('初始化失败', err);
     clearTimeout(window.__mjBootSlowTimer);
