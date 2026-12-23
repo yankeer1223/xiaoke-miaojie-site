@@ -11,17 +11,17 @@
  * - /icons/ 图片：缓存优先，未命中时才联网；
  * - 其余同源请求：网络优先，失败时回退缓存。
  */
-const CACHE = 'xiaoke-miaojia-v187';
+const CACHE = 'xiaoke-miaojia-v188';
 const SCOPE = self.registration.scope;
 const INDEX_URL = new URL('./index.html', SCOPE).href;
 
 // 完整运行骨架：安装时一次放好，断网也能直接打开记录页。
 const CORE = [
   './index.html',
-  './manifest.json?v=187',
-  './css/style.css?v=187',
-  './js/core.js?v=187',
-  './js/app-v2.js?v=187',
+  './manifest.json?v=188',
+  './css/style.css?v=188',
+  './js/core.js?v=188',
+  './js/app-v2.js?v=188',
   './icons/xiaoke-ip-idle.png',
   './icons/xiaoke-ip-cheer.png',
   './icons/xiaoke-ip-sleep.png',
